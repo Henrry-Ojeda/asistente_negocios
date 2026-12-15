@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as signalR from '@microsoft/signalr';
 import {
+  ArrowLeft,
+  BarChart3,
   Bot,
+  Building2,
   Calendar,
+  Download,
+  Edit3,
   LayoutDashboard,
   LogOut,
   MessageSquare,
   Package,
   Palette,
+  PlusCircle,
+  Power,
   QrCode,
   Send,
   Settings,
@@ -18,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   apiFetch,
+  type AdminTenantItem,
   type AiConfigData,
   type AppointmentItem,
   type AuditLogItem,
@@ -26,11 +34,13 @@ import {
   type ChatMessage,
   type ContactItem,
   type DashboardStats,
+  type ReportData,
   type TemplateOption,
   type TenantInfo,
 } from './api';
 
-type TabKey = 'dashboard' | 'inbox' | 'catalog' | 'appointments' | 'config';
+type ClientTabKey = 'dashboard' | 'reports' | 'catalog' | 'inbox' | 'appointments' | 'config';
+type AdminTabKey = 'tenants' | 'create';
 
 const PALETTE_PRESETS = [
   { name: '💈 Barbería Dorada', primary: '#d97706', bg: '#14110f', surface: '#1f1a17', accent: '#f59e0b' },
@@ -41,39 +51,53 @@ const PALETTE_PRESETS = [
   { name: '🚀 Azul Tech', primary: '#4f8cff', bg: '#0b1020', surface: '#131b31', accent: '#22c55e' },
 ];
 
+const DEFAULT_PALETTE = { primary: '#4f8cff', bg: '#0b1020', surface: '#131b31', accent: '#22c55e' };
+
 function applyPalette(primary?: string, bg?: string, surface?: string, accent?: string) {
   const root = document.documentElement.style;
-  if (primary) {
-    root.setProperty('--primary', primary);
-    root.setProperty('--primary-hover', primary);
-  }
-  if (bg) root.setProperty('--bg', bg);
-  if (surface) root.setProperty('--surface', surface);
-  if (accent) root.setProperty('--success', accent);
+  root.setProperty('--primary', primary || DEFAULT_PALETTE.primary);
+  root.setProperty('--primary-hover', primary || DEFAULT_PALETTE.primary);
+  root.setProperty('--bg', bg || DEFAULT_PALETTE.bg);
+  root.setProperty('--surface', surface || DEFAULT_PALETTE.surface);
+  root.setProperty('--success', accent || DEFAULT_PALETTE.accent);
 }
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('an_token'));
   const [user, setUser] = useState<AuthUser | null>(null);
   const [tenant, setTenant] = useState<TenantInfo | null>(null);
-  const [tab, setTab] = useState<TabKey>('dashboard');
+  const [impersonatedTenantId, setImpersonatedTenantId] = useState<string | null>(null);
+
+  const [clientTab, setClientTab] = useState<ClientTabKey>('dashboard');
+  const [adminTab, setAdminTab] = useState<AdminTabKey>('tenants');
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
 
-  // Auth form state
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
-  const [templates, setTemplates] = useState<TemplateOption[]>([]);
+  // Login state (solo login en pantalla pública)
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [businessName, setBusinessName] = useState('');
-  const [ownerName, setOwnerName] = useState('');
-  const [regBotPhone, setRegBotPhone] = useState('');
-  const [regGeminiKey, setRegGeminiKey] = useState('');
-  const [businessType, setBusinessType] = useState<number>(0);
 
-  // App data
+  // SaaS Manager state
+  const [templates, setTemplates] = useState<TemplateOption[]>([]);
+  const [adminTenants, setAdminTenants] = useState<AdminTenantItem[]>([]);
+  const [newBizName, setNewBizName] = useState('');
+  const [newBizType, setNewBizType] = useState<number>(0);
+  const [newOwnerName, setNewOwnerName] = useState('');
+  const [newOwnerEmail, setNewOwnerEmail] = useState('');
+  const [newOwnerPass, setNewOwnerPass] = useState('');
+  const [newBotPhone, setNewBotPhone] = useState('');
+  const [newBizGeminiKey, setNewBizGeminiKey] = useState('');
+
+  // Client portal data
   const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [reportDays, setReportDays] = useState<number>(30);
+  const [reports, setReports] = useState<ReportData | null>(null);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
+  const [catalogFilter, setCatalogFilter] = useState<string>('Todas');
+  const [catalogSearch, setCatalogSearch] = useState<string>('');
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editItemDraft, setEditItemDraft] = useState({ name: '', category: '', description: '', price: '', currency: 'USD', durationMinutes: '', stock: '', isActive: true });
+
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -87,54 +111,78 @@ export function App() {
   const [replyText, setReplyText] = useState('');
   const [simInput, setSimInput] = useState('');
   const [simReply, setSimReply] = useState('');
-  const [newItem, setNewItem] = useState({ name: '', category: 'General', description: '', price: '20', durationMinutes: '30', stock: '', attributesJson: '{}' });
+  const [newItem, setNewItem] = useState({ name: '', category: 'General', description: '', price: '20', currency: 'USD', durationMinutes: '30', stock: '', attributesJson: '{}' });
+
+  const isSuperAdmin = user?.role === 'SuperAdmin';
+  const activeTenantHeader = isSuperAdmin ? impersonatedTenantId : null;
+  const inClientPortal = Boolean((tenant && !isSuperAdmin) || (isSuperAdmin && impersonatedTenantId));
 
   useEffect(() => {
     apiFetch<TemplateOption[]>('/api/auth/templates').then(setTemplates).catch(() => {});
   }, []);
 
-  const loadAll = useCallback(async (jwt: string) => {
+  const loadTenantPortalData = useCallback(async (jwt: string, tenantHdr: string | null, days: number) => {
+    const [d, rep, cat, cts, appts, cfg, audits] = await Promise.all([
+      apiFetch<DashboardStats>('/api/dashboard', {}, jwt, tenantHdr),
+      apiFetch<ReportData>(`/api/reports?days=${days}`, {}, jwt, tenantHdr),
+      apiFetch<CatalogItem[]>('/api/catalog', {}, jwt, tenantHdr),
+      apiFetch<ContactItem[]>('/api/contacts', {}, jwt, tenantHdr),
+      apiFetch<AppointmentItem[]>('/api/appointments', {}, jwt, tenantHdr),
+      apiFetch<AiConfigData>('/api/ai-config', {}, jwt, tenantHdr),
+      apiFetch<AuditLogItem[]>('/api/security/audit', {}, jwt, tenantHdr).catch(() => []),
+    ]);
+    setStats(d);
+    setReports(rep);
+    setCatalog(cat);
+    setContacts(cts);
+    setAppointments(appts);
+    setAiConfig(cfg);
+    setAuditLogs(audits);
+  }, []);
+
+  const loadSession = useCallback(async (jwt: string, tenantHdr: string | null, days: number) => {
     try {
       const me = await apiFetch<{ user: AuthUser; tenant: TenantInfo | null }>('/api/auth/me', {}, jwt);
       setUser(me.user);
       setTenant(me.tenant);
-      if (me.tenant) {
-        const [d, cat, cts, appts, cfg, audits] = await Promise.all([
-          apiFetch<DashboardStats>('/api/dashboard', {}, jwt),
-          apiFetch<CatalogItem[]>('/api/catalog', {}, jwt),
-          apiFetch<ContactItem[]>('/api/contacts', {}, jwt),
-          apiFetch<AppointmentItem[]>('/api/appointments', {}, jwt),
-          apiFetch<AiConfigData>('/api/ai-config', {}, jwt),
-          apiFetch<AuditLogItem[]>('/api/security/audit', {}, jwt).catch(() => []),
-        ]);
-        setStats(d);
-        setCatalog(cat);
-        setContacts(cts);
-        setAppointments(appts);
-        setAiConfig(cfg);
-        setAuditLogs(audits);
+
+      if (me.user.role === 'SuperAdmin') {
+        const allTenants = await apiFetch<AdminTenantItem[]>('/api/admin/tenants', {}, jwt);
+        setAdminTenants(allTenants);
+        if (tenantHdr) {
+          await loadTenantPortalData(jwt, tenantHdr, days);
+        } else {
+          setAiConfig(null);
+          applyPalette();
+        }
+      } else if (me.tenant) {
+        await loadTenantPortalData(jwt, null, days);
       }
     } catch {
       localStorage.removeItem('an_token');
       setToken(null);
+      setUser(null);
+      setTenant(null);
     }
-  }, []);
+  }, [loadTenantPortalData]);
 
   useEffect(() => {
-    if (aiConfig) {
+    if (token) loadSession(token, activeTenantHeader, reportDays);
+  }, [token, activeTenantHeader, reportDays, loadSession]);
+
+  useEffect(() => {
+    if (inClientPortal && aiConfig) {
       applyPalette(aiConfig.primaryColor, aiConfig.backgroundColor, aiConfig.surfaceColor, aiConfig.accentColor);
-    } else if (tenant) {
+    } else if (inClientPortal && tenant) {
       applyPalette(tenant.primaryColor, tenant.backgroundColor, tenant.surfaceColor, tenant.accentColor);
+    } else {
+      applyPalette();
     }
-  }, [aiConfig, tenant]);
+  }, [inClientPortal, aiConfig, tenant]);
 
+  // SignalR conexión en tiempo real cuando está dentro del portal del cliente
   useEffect(() => {
-    if (token) loadAll(token);
-  }, [token, loadAll]);
-
-  // SignalR conexión en tiempo real para nuevos mensajes
-  useEffect(() => {
-    if (!token || !tenant) return;
+    if (!token || !inClientPortal) return;
     const conn = new signalR.HubConnectionBuilder()
       .withUrl(`/hubs/inbox?access_token=${encodeURIComponent(token)}`)
       .withAutomaticReconnect()
@@ -144,51 +192,31 @@ export function App() {
       if (msg.contactId === selectedContactId) {
         setMessages((prev) => [...prev, msg]);
       }
-      loadAll(token);
+      loadTenantPortalData(token, activeTenantHeader, reportDays).catch(() => {});
     });
 
-    conn.start().catch(() => {});
+    conn.start().then(() => {
+      if (activeTenantHeader) conn.invoke('JoinTenant', activeTenantHeader).catch(() => {});
+    }).catch(() => {});
+
     return () => {
       conn.stop().catch(() => {});
     };
-  }, [token, tenant, selectedContactId, loadAll]);
+  }, [token, inClientPortal, activeTenantHeader, selectedContactId, reportDays, loadTenantPortalData]);
 
-  const selectContact = async (contactId: string) => {
-    setSelectedContactId(contactId);
-    if (!token) return;
-    const msgs = await apiFetch<ChatMessage[]>(`/api/contacts/${contactId}/messages`, {}, token);
-    setMessages(msgs);
-  };
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     try {
-      if (authMode === 'login') {
-        const res = await apiFetch<{ token: string }>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ email, password }),
-        });
-        localStorage.setItem('an_token', res.token);
-        setToken(res.token);
-      } else {
-        const res = await apiFetch<{ token: string }>('/api/auth/register-business', {
-          method: 'POST',
-          body: JSON.stringify({
-            businessName,
-            businessType,
-            ownerName,
-            ownerEmail: email,
-            ownerPassword: password,
-            whatsAppAutomationPhone: regBotPhone,
-            geminiApiKey: regGeminiKey,
-          }),
-        });
-        localStorage.setItem('an_token', res.token);
-        setToken(res.token);
-      }
+      const res = await apiFetch<{ token: string }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+      localStorage.setItem('an_token', res.token);
+      setImpersonatedTenantId(null);
+      setToken(res.token);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error de autenticación');
+      setError(err instanceof Error ? err.message : 'Correo o contraseña incorrectos');
     }
   };
 
@@ -197,6 +225,55 @@ export function App() {
     setToken(null);
     setUser(null);
     setTenant(null);
+    setImpersonatedTenantId(null);
+    setAiConfig(null);
+    applyPalette();
+  };
+
+  // --- SAAS MANAGER ACTIONS ---
+  const handleAdminCreateBusiness = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setError('');
+    try {
+      await apiFetch('/api/admin/tenants', {
+        method: 'POST',
+        body: JSON.stringify({
+          businessName: newBizName,
+          businessType: newBizType,
+          ownerName: newOwnerName,
+          ownerEmail: newOwnerEmail,
+          ownerPassword: newOwnerPass,
+          whatsAppAutomationPhone: newBotPhone,
+          geminiApiKey: newBizGeminiKey,
+        }),
+      }, token);
+      setNotice(`Empresa "${newBizName}" creada con éxito. El cliente ya puede iniciar sesión con ${newOwnerEmail}.`);
+      setNewBizName('');
+      setNewOwnerName('');
+      setNewOwnerEmail('');
+      setNewOwnerPass('');
+      setNewBotPhone('');
+      setNewBizGeminiKey('');
+      setAdminTab('tenants');
+      loadSession(token, null, reportDays);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error creando empresa');
+    }
+  };
+
+  const handleToggleTenantActive = async (id: string) => {
+    if (!token) return;
+    await apiFetch(`/api/admin/tenants/${id}/toggle`, { method: 'PATCH' }, token);
+    loadSession(token, null, reportDays);
+  };
+
+  // --- CLIENT PORTAL ACTIONS ---
+  const selectContact = async (contactId: string) => {
+    setSelectedContactId(contactId);
+    if (!token) return;
+    const msgs = await apiFetch<ChatMessage[]>(`/api/contacts/${contactId}/messages`, {}, token, activeTenantHeader);
+    setMessages(msgs);
   };
 
   const handleAddCatalog = async (e: React.FormEvent) => {
@@ -209,22 +286,57 @@ export function App() {
         category: newItem.category,
         description: newItem.description,
         price: Number(newItem.price) || 0,
-        currency: 'USD',
+        currency: newItem.currency || 'USD',
         durationMinutes: newItem.durationMinutes ? Number(newItem.durationMinutes) : null,
         stock: newItem.stock ? Number(newItem.stock) : null,
         attributesJson: newItem.attributesJson || '{}',
         isActive: true,
       }),
-    }, token);
-    setNewItem({ name: '', category: 'General', description: '', price: '20', durationMinutes: '30', stock: '', attributesJson: '{}' });
-    setNotice('Ítem agregado al catálogo.');
-    loadAll(token);
+    }, token, activeTenantHeader);
+    setNewItem({ name: '', category: 'General', description: '', price: '20', currency: 'USD', durationMinutes: '30', stock: '', attributesJson: '{}' });
+    setNotice('Ítem agregado a la lista de precios.');
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
+  };
+
+  const startEditCatalog = (item: CatalogItem) => {
+    setEditingItemId(item.id);
+    setEditItemDraft({
+      name: item.name,
+      category: item.category,
+      description: item.description,
+      price: String(item.price),
+      currency: item.currency || 'USD',
+      durationMinutes: item.durationMinutes != null ? String(item.durationMinutes) : '',
+      stock: item.stock != null ? String(item.stock) : '',
+      isActive: item.isActive,
+    });
+  };
+
+  const saveEditCatalog = async (id: string) => {
+    if (!token) return;
+    await apiFetch(`/api/catalog/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: editItemDraft.name,
+        category: editItemDraft.category,
+        description: editItemDraft.description,
+        price: Number(editItemDraft.price) || 0,
+        currency: editItemDraft.currency || 'USD',
+        durationMinutes: editItemDraft.durationMinutes ? Number(editItemDraft.durationMinutes) : null,
+        stock: editItemDraft.stock ? Number(editItemDraft.stock) : null,
+        attributesJson: '{}',
+        isActive: editItemDraft.isActive,
+      }),
+    }, token, activeTenantHeader);
+    setEditingItemId(null);
+    setNotice('Precio / ítem actualizado.');
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
   };
 
   const handleDeleteCatalog = async (id: string) => {
     if (!token) return;
-    await apiFetch(`/api/catalog/${id}`, { method: 'DELETE' }, token);
-    loadAll(token);
+    await apiFetch(`/api/catalog/${id}`, { method: 'DELETE' }, token, activeTenantHeader);
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
   };
 
   const handleSendHuman = async (e: React.FormEvent) => {
@@ -233,10 +345,10 @@ export function App() {
     await apiFetch(`/api/contacts/${selectedContactId}/messages`, {
       method: 'POST',
       body: JSON.stringify({ text: replyText }),
-    }, token);
+    }, token, activeTenantHeader);
     setReplyText('');
     await selectContact(selectedContactId);
-    loadAll(token);
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
   };
 
   const toggleBotPause = async (c: ContactItem) => {
@@ -244,18 +356,27 @@ export function App() {
     await apiFetch(`/api/contacts/${c.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ botPaused: !c.botPaused }),
-    }, token);
-    loadAll(token);
+    }, token, activeTenantHeader);
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
+  };
+
+  const handleUpdateStage = async (c: ContactItem, stage: string) => {
+    if (!token) return;
+    await apiFetch(`/api/contacts/${c.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ stage }),
+    }, token, activeTenantHeader);
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
   };
 
   const handleEraseContact = async (c: ContactItem) => {
     if (!token) return;
     if (!window.confirm(`¿Borrar definitivamente a ${c.name}, su historial de mensajes y citas (Derecho al olvido)?`)) return;
-    await apiFetch(`/api/contacts/${c.id}`, { method: 'DELETE' }, token);
+    await apiFetch(`/api/contacts/${c.id}`, { method: 'DELETE' }, token, activeTenantHeader);
     setSelectedContactId(null);
     setMessages([]);
     setNotice(`Datos de ${c.name} eliminados permanentemente.`);
-    loadAll(token);
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
   };
 
   const handleSimulate = async (e: React.FormEvent) => {
@@ -266,10 +387,10 @@ export function App() {
       const res = await apiFetch<{ reply: string }>('/api/chat/simulate', {
         method: 'POST',
         body: JSON.stringify({ message: simInput }),
-      }, token);
+      }, token, activeTenantHeader);
       setSimReply(res.reply);
       setSimInput('');
-      loadAll(token);
+      loadTenantPortalData(token, activeTenantHeader, reportDays);
     } catch (err) {
       setSimReply(err instanceof Error ? err.message : 'Error');
     }
@@ -305,10 +426,10 @@ export function App() {
         accentColor: aiConfig.accentColor,
         logoUrl: aiConfig.logoUrl,
       }),
-    }, token);
+    }, token, activeTenantHeader);
     setNewGeminiKey('');
-    setNotice(clearKey ? 'API Key propia eliminada.' : 'Configuración de IA, WhatsApp y Privacidad guardada.');
-    loadAll(token);
+    setNotice(clearKey ? 'API Key propia eliminada.' : 'Configuración guardada correctamente.');
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
   };
 
   const handleConnectWhatsApp = async () => {
@@ -317,6 +438,7 @@ export function App() {
       '/api/whatsapp/connect',
       { method: 'POST' },
       token,
+      activeTenantHeader,
     );
     setQrData(res);
     if (res.rawError) setError(res.rawError);
@@ -327,96 +449,264 @@ export function App() {
     await apiFetch(`/api/appointments/${id}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
-    }, token);
-    loadAll(token);
+    }, token, activeTenantHeader);
+    loadTenantPortalData(token, activeTenantHeader, reportDays);
   };
 
+  const exportReportCsv = () => {
+    if (!reports) return;
+    const rows = [
+      ['Metrica', 'Valor'],
+      ['Periodo (dias)', String(reports.days)],
+      ['Total Leads/Clientes', String(reports.totalContacts)],
+      ['Nuevos Leads en periodo', String(reports.newContactsPeriod)],
+      ['Tasa de Conversion (%)', String(reports.conversionRate)],
+      ['Citas Totales', String(reports.totalAppointments)],
+      ['Citas Confirmadas', String(reports.confirmedAppointments)],
+      ['Citas Completadas', String(reports.completedAppointments)],
+      ['Citas Canceladas', String(reports.cancelledAppointments)],
+      ['Ingresos Estimados (USD)', String(reports.estimatedRevenue)],
+      ['Mensajes IA', String(reports.aiMessages)],
+      ['Mensajes Humano', String(reports.humanMessages)],
+    ];
+    const csv = rows.map((r) => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `reporte-${aiConfig?.slug || 'negocio'}-${reports.days}d.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const categories = useMemo(() => ['Todas', ...Array.from(new Set(catalog.map((c) => c.category)))], [catalog]);
+  const filteredCatalog = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    return catalog.filter((item) => {
+      if (catalogFilter !== 'Todas' && item.category !== catalogFilter) return false;
+      if (q && !`${item.name} ${item.description} ${item.category}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [catalog, catalogFilter, catalogSearch]);
+
+  // ===================== 1) PANTALLA DE LOGIN LIMPIA =====================
   if (!token) {
     return (
       <div className="auth-shell">
-        <div className="auth-card">
-          <h1 className="brand-title">🤖 Asistente Negocios IA</h1>
-          <p className="muted">Crea tu asistente comercial por WhatsApp para cualquier rubro en 2 minutos.</p>
-
-          <div className="tabs-inline">
-            <button type="button" className={authMode === 'register' ? 'active' : ''} onClick={() => setAuthMode('register')}>
-              Crear Negocio
-            </button>
-            <button type="button" className={authMode === 'login' ? 'active' : ''} onClick={() => setAuthMode('login')}>
-              Iniciar Sesión
-            </button>
+        <div className="auth-card" style={{ maxWidth: 420 }}>
+          <div style={{ textAlign: 'center', marginBottom: 20 }}>
+            <div style={{ fontSize: '2.2rem', marginBottom: 6 }}>🤖</div>
+            <h1 className="brand-title">Asistente Negocios IA</h1>
+            <p className="muted">Acceso al Sistema de Gestión y Asistente Comercial</p>
           </div>
 
           {error && <div className="alert error">{error}</div>}
 
-          <form onSubmit={handleAuthSubmit}>
-            {authMode === 'register' && (
-              <>
-                <div className="field">
-                  <label>Elige el rubro de tu negocio (precarga catálogo y personalidad)</label>
-                  <div className="template-grid">
-                    {templates.map((t) => (
-                      <button
-                        key={t.type}
-                        type="button"
-                        className={`template-btn ${businessType === t.value ? 'selected' : ''}`}
-                        onClick={() => setBusinessType(t.value)}
-                      >
-                        <div style={{ fontSize: '1.3rem' }}>{t.icon}</div>
-                        <div>{t.label}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="field">
-                  <label>Nombre del negocio</label>
-                  <input required value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="Ej. Barbería El Clásico / Inmobiliaria Norte" />
-                </div>
-                <div className="field">
-                  <label>Tu nombre</label>
-                  <input required value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="Ej. Henrry Ojeda" />
-                </div>
-                <div className="field">
-                  <label>Número WhatsApp propio para el Bot (opcional)</label>
-                  <input value={regBotPhone} onChange={(e) => setRegBotPhone(e.target.value)} placeholder="Ej. +584121234567" />
-                </div>
-                <div className="field">
-                  <label>API Key de Gemini propia de tu empresa (opcional, cifrada AES-256)</label>
-                  <input type="password" value={regGeminiKey} onChange={(e) => setRegGeminiKey(e.target.value)} placeholder="AIza..." />
-                </div>
-              </>
-            )}
+          <form onSubmit={handleLogin}>
             <div className="field">
               <label>Correo electrónico</label>
-              <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="correo@negocio.com" />
+              <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="usuario@empresa.com" />
             </div>
             <div className="field">
               <label>Contraseña</label>
               <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
             </div>
-            <button className="btn" style={{ width: '100%' }} type="submit">
-              {authMode === 'register' ? 'Crear Asistente ahora' : 'Entrar al Panel'}
+            <button className="btn" style={{ width: '100%', marginTop: 6 }} type="submit">
+              Iniciar Sesión
             </button>
           </form>
+
+          <div className="muted" style={{ textAlign: 'center', fontSize: '0.78rem', marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+            Portal para <strong>Empresas Clientes</strong> y <strong>SaaS Manager</strong>.
+          </div>
         </div>
       </div>
     );
   }
 
+  // ===================== 2) SAAS MANAGER (SUPERADMIN) =====================
+  if (isSuperAdmin && !impersonatedTenantId) {
+    const totalLeads = adminTenants.reduce((acc, t) => acc + t.contactsCount, 0);
+    const totalAppts = adminTenants.reduce((acc, t) => acc + t.appointmentsCount, 0);
+    const activeCount = adminTenants.filter((t) => t.isActive).length;
+
+    return (
+      <div className="layout">
+        <aside className="sidebar">
+          <div style={{ padding: '6px 10px 14px', borderBottom: '1px solid var(--border)', marginBottom: 8 }}>
+            <div style={{ fontWeight: 700, fontSize: '1.08rem' }}>🛡️ SaaS Manager</div>
+            <div className="muted" style={{ fontSize: '0.78rem' }}>SuperAdmin · {user?.email}</div>
+          </div>
+          <button className={`nav-btn ${adminTab === 'tenants' ? 'active' : ''}`} onClick={() => setAdminTab('tenants')}>
+            <Building2 size={18} /> Empresas Clientes
+          </button>
+          <button className={`nav-btn ${adminTab === 'create' ? 'active' : ''}`} onClick={() => setAdminTab('create')}>
+            <PlusCircle size={18} /> Crear Asistente / Negocio
+          </button>
+          <div style={{ marginTop: 'auto' }}>
+            <button className="nav-btn" style={{ width: '100%' }} onClick={logout}><LogOut size={18} /> Salir</button>
+          </div>
+        </aside>
+
+        <main className="main">
+          {notice && <div className="alert" onClick={() => setNotice('')}>{notice}</div>}
+          {error && <div className="alert error" onClick={() => setError('')}>{error}</div>}
+
+          {adminTab === 'tenants' && (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                <h2 style={{ margin: 0 }}>SaaS Manager — Empresas Clientes</h2>
+                <button className="btn" onClick={() => setAdminTab('create')}><PlusCircle size={16} /> Nuevo Negocio</button>
+              </div>
+              <div className="grid-4">
+                <div className="card"><div className="muted">Empresas Registradas</div><div className="stat-val">{adminTenants.length}</div></div>
+                <div className="card"><div className="muted">Empresas Activas</div><div className="stat-val">{activeCount}</div></div>
+                <div className="card"><div className="muted">Leads Globales</div><div className="stat-val">{totalLeads}</div></div>
+                <div className="card"><div className="muted">Citas Globales</div><div className="stat-val">{totalAppts}</div></div>
+              </div>
+
+              <div className="card">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Empresa</th>
+                      <th>Rubro</th>
+                      <th>WhatsApp Bot</th>
+                      <th>Gemini BYOK</th>
+                      <th>Leads / Citas / Ítems</th>
+                      <th>Estado</th>
+                      <th>Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adminTenants.length === 0 && (
+                      <tr><td colSpan={7} className="muted">No hay empresas creadas aún. Haz clic en "Nuevo Negocio".</td></tr>
+                    )}
+                    {adminTenants.map((t) => (
+                      <tr key={t.id}>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ width: 10, height: 10, borderRadius: '50%', background: t.primaryColor, display: 'inline-block' }} />
+                            <strong>{t.name}</strong>
+                          </div>
+                          <div className="muted" style={{ fontSize: '0.78rem' }}>{t.slug}</div>
+                        </td>
+                        <td><span className="badge">{t.businessType}</span></td>
+                        <td className="muted">{t.whatsAppAutomationPhone || t.evolutionInstanceName}</td>
+                        <td><span className={`badge ${t.hasCustomGeminiKey ? 'ok' : ''}`}>{t.hasCustomGeminiKey ? 'Propia AES-256' : 'Global'}</span></td>
+                        <td className="muted">{t.contactsCount} / {t.appointmentsCount} / {t.catalogCount}</td>
+                        <td><span className={`badge ${t.isActive ? 'ok' : 'err'}`}>{t.isActive ? 'Activa' : 'Suspendida'}</span></td>
+                        <td style={{ display: 'flex', gap: 6 }}>
+                          <button className="btn sm" onClick={() => { setImpersonatedTenantId(t.id); setClientTab('dashboard'); }}>
+                            Abrir Panel
+                          </button>
+                          <button className="btn secondary sm" title="Activar/Suspender" onClick={() => handleToggleTenantActive(t.id)}>
+                            <Power size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {adminTab === 'create' && (
+            <div className="card" style={{ maxWidth: 680 }}>
+              <h2 style={{ marginTop: 0 }}>Crear Asistente de Negocio (Alta de Cliente)</h2>
+              <p className="muted">Elige el rubro para precargar catálogo, horarios, personalidad IA y paleta de colores base.</p>
+              <form onSubmit={handleAdminCreateBusiness}>
+                <div className="field">
+                  <label>Rubro del negocio</label>
+                  <div className="template-grid">
+                    {templates.map((t) => (
+                      <button
+                        key={t.type}
+                        type="button"
+                        className={`template-btn ${newBizType === t.value ? 'selected' : ''}`}
+                        onClick={() => setNewBizType(t.value)}
+                      >
+                        <div style={{ fontSize: '1.35rem' }}>{t.icon}</div>
+                        <div>{t.label}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div className="field">
+                    <label>Nombre de la empresa</label>
+                    <input required value={newBizName} onChange={(e) => setNewBizName(e.target.value)} placeholder="Ej. Inmobiliaria Norte / Salón Glam" />
+                  </div>
+                  <div className="field">
+                    <label>Nombre del dueño / responsable</label>
+                    <input required value={newOwnerName} onChange={(e) => setNewOwnerName(e.target.value)} placeholder="Ej. Carlos Pérez" />
+                  </div>
+                  <div className="field">
+                    <label>Número WhatsApp propio del Bot</label>
+                    <input value={newBotPhone} onChange={(e) => setNewBotPhone(e.target.value)} placeholder="+584121234567" />
+                  </div>
+                  <div className="field">
+                    <label>API Key de Gemini de esta empresa (opcional, AES-256)</label>
+                    <input type="password" value={newBizGeminiKey} onChange={(e) => setNewBizGeminiKey(e.target.value)} placeholder="AIza..." />
+                  </div>
+                  <div className="field">
+                    <label>Correo de acceso del cliente</label>
+                    <input type="email" required value={newOwnerEmail} onChange={(e) => setNewOwnerEmail(e.target.value)} placeholder="cliente@empresa.com" />
+                  </div>
+                  <div className="field">
+                    <label>Contraseña inicial del cliente</label>
+                    <input type="password" required value={newOwnerPass} onChange={(e) => setNewOwnerPass(e.target.value)} placeholder="••••••••" />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
+                  <button className="btn" type="submit">Crear Empresa y Asistente</button>
+                  <button className="btn secondary" type="button" onClick={() => setAdminTab('tenants')}>Cancelar</button>
+                </div>
+              </form>
+            </div>
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  // ===================== 3) PORTAL DEL CLIENTE (SISTEMA DE GESTIÓN) =====================
   const activeContact = contacts.find((c) => c.id === selectedContactId) || null;
+  const brandTitle = aiConfig?.name || tenant?.name || 'Mi Negocio';
 
   return (
     <div className="layout">
       <aside className="sidebar">
         <div style={{ padding: '6px 10px 14px', borderBottom: '1px solid var(--border)', marginBottom: 8 }}>
-          <div style={{ fontWeight: 700, fontSize: '1.05rem' }}>🤖 {tenant?.name || 'SuperAdmin'}</div>
-          <div className="muted" style={{ fontSize: '0.78rem' }}>{tenant?.businessType || user?.role} · {user?.email}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {aiConfig?.logoUrl ? (
+              <img src={aiConfig.logoUrl} alt="Logo" style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover' }} />
+            ) : (
+              <span style={{ fontSize: '1.25rem' }}>🤖</span>
+            )}
+            <div style={{ fontWeight: 700, fontSize: '1.02rem' }}>{brandTitle}</div>
+          </div>
+          <div className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>{aiConfig?.businessType || tenant?.businessType} · {user?.email}</div>
         </div>
-        <button className={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')}><LayoutDashboard size={18} /> Dashboard</button>
-        <button className={`nav-btn ${tab === 'inbox' ? 'active' : ''}`} onClick={() => setTab('inbox')}><MessageSquare size={18} /> Chats & CRM</button>
-        <button className={`nav-btn ${tab === 'catalog' ? 'active' : ''}`} onClick={() => setTab('catalog')}><Package size={18} /> Catálogo</button>
-        <button className={`nav-btn ${tab === 'appointments' ? 'active' : ''}`} onClick={() => setTab('appointments')}><Calendar size={18} /> Agenda / Citas</button>
-        <button className={`nav-btn ${tab === 'config' ? 'active' : ''}`} onClick={() => setTab('config')}><Settings size={18} /> IA & WhatsApp</button>
+
+        {isSuperAdmin && impersonatedTenantId && (
+          <button
+            className="btn secondary sm"
+            style={{ marginBottom: 10 }}
+            onClick={() => { setImpersonatedTenantId(null); setSelectedContactId(null); }}
+          >
+            <ArrowLeft size={14} /> Volver a SaaS Manager
+          </button>
+        )}
+
+        <button className={`nav-btn ${clientTab === 'dashboard' ? 'active' : ''}`} onClick={() => setClientTab('dashboard')}><LayoutDashboard size={18} /> Dashboard</button>
+        <button className={`nav-btn ${clientTab === 'reports' ? 'active' : ''}`} onClick={() => setClientTab('reports')}><BarChart3 size={18} /> Reportes</button>
+        <button className={`nav-btn ${clientTab === 'catalog' ? 'active' : ''}`} onClick={() => setClientTab('catalog')}><Package size={18} /> Precios y Listas</button>
+        <button className={`nav-btn ${clientTab === 'inbox' ? 'active' : ''}`} onClick={() => setClientTab('inbox')}><MessageSquare size={18} /> Chats & CRM</button>
+        <button className={`nav-btn ${clientTab === 'appointments' ? 'active' : ''}`} onClick={() => setClientTab('appointments')}><Calendar size={18} /> Agenda / Citas</button>
+        <button className={`nav-btn ${clientTab === 'config' ? 'active' : ''}`} onClick={() => setClientTab('config')}><Settings size={18} /> Configuración</button>
+
         <div style={{ marginTop: 'auto' }}>
           <button className="nav-btn" style={{ width: '100%' }} onClick={logout}><LogOut size={18} /> Salir</button>
         </div>
@@ -426,25 +716,26 @@ export function App() {
         {notice && <div className="alert" onClick={() => setNotice('')}>{notice}</div>}
         {error && <div className="alert error" onClick={() => setError('')}>{error}</div>}
 
-        {tab === 'dashboard' && (
+        {/* DASHBOARD */}
+        {clientTab === 'dashboard' && (
           <>
-            <h2 style={{ marginTop: 0 }}>Resumen del Negocio</h2>
+            <h2 style={{ marginTop: 0 }}>Dashboard — {brandTitle}</h2>
             <div className="grid-4">
-              <div className="card"><div className="muted">Leads / Clientes</div><div className="stat-val">{stats?.totalContacts ?? 0}</div></div>
+              <div className="card"><div className="muted">Clientes / Leads</div><div className="stat-val">{stats?.totalContacts ?? 0}</div></div>
               <div className="card"><div className="muted">Citas Próximas</div><div className="stat-val">{stats?.upcomingAppts ?? 0}</div></div>
-              <div className="card"><div className="muted">Mensajes Hoy (IA)</div><div className="stat-val">{stats?.todayMessages ?? 0} ({stats?.aiMessages ?? 0})</div></div>
-              <div className="card"><div className="muted">Ítems en Catálogo</div><div className="stat-val">{stats?.activeCatalog ?? 0}</div></div>
+              <div className="card"><div className="muted">Ingresos Estimados ({reportDays}d)</div><div className="stat-val">${(reports?.estimatedRevenue ?? 0).toFixed(2)}</div></div>
+              <div className="card"><div className="muted">Precios / Ítems Activos</div><div className="stat-val">{stats?.activeCatalog ?? 0}</div></div>
             </div>
 
             <div className="card">
-              <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><Sparkles size={18} /> Probar tu Asistente IA aquí (Simulador)</h3>
-              <p className="muted">Prueba cómo responde tu asistente consultando tu catálogo real y agendando citas antes de conectar WhatsApp.</p>
+              <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><Sparkles size={18} /> Simulador en vivo de tu Asistente IA</h3>
+              <p className="muted">Prueba cómo responde tu asistente consultando tus listas de precios y disponibilidad real.</p>
               <form onSubmit={handleSimulate} style={{ display: 'flex', gap: 8 }}>
                 <input
                   style={{ flex: 1, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)', background: '#0d1428' }}
                   value={simInput}
                   onChange={(e) => setSimInput(e.target.value)}
-                  placeholder="Ej: Hola, ¿qué servicios tienen y qué horarios libres hay mañana?"
+                  placeholder="Ej: Hola, qué servicios tienen y qué horarios libres hay mañana?"
                 />
                 <button className="btn" type="submit"><Send size={16} /> Probar</button>
               </form>
@@ -457,7 +748,165 @@ export function App() {
           </>
         )}
 
-        {tab === 'inbox' && (
+        {/* REPORTES Y ANALÍTICA */}
+        {clientTab === 'reports' && reports && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
+              <h2 style={{ margin: 0 }}>Reportes y Rendimiento</h2>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {[7, 30, 90].map((d) => (
+                  <button key={d} className={`btn sm ${reportDays === d ? '' : 'secondary'}`} onClick={() => setReportDays(d)}>
+                    {d} días
+                  </button>
+                ))}
+                <button className="btn success sm" onClick={exportReportCsv}><Download size={14} /> Exportar CSV</button>
+              </div>
+            </div>
+
+            <div className="grid-4">
+              <div className="card"><div className="muted">Ingresos Estimados</div><div className="stat-val">${reports.estimatedRevenue.toFixed(2)}</div></div>
+              <div className="card"><div className="muted">Tasa de Conversión</div><div className="stat-val">{reports.conversionRate}%</div></div>
+              <div className="card"><div className="muted">Citas ({reports.confirmedAppointments} conf. / {reports.completedAppointments} comp.)</div><div className="stat-val">{reports.totalAppointments}</div></div>
+              <div className="card"><div className="muted">Atención IA vs Humano</div><div className="stat-val">{reports.aiMessages} / {reports.humanMessages}</div></div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>Embudo de Clientes (CRM)</h3>
+                {reports.stageCounts.length === 0 ? (
+                  <div className="muted">Sin datos todavía.</div>
+                ) : (
+                  reports.stageCounts.map((s) => {
+                    const pct = reports.totalContacts ? Math.round((s.count * 100) / reports.totalContacts) : 0;
+                    return (
+                      <div key={s.stage} style={{ marginBottom: 12 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', marginBottom: 4 }}>
+                          <span>{s.stage}</span>
+                          <strong>{s.count} ({pct}%)</strong>
+                        </div>
+                        <div style={{ height: 8, borderRadius: 99, background: 'var(--surface-2)', overflow: 'hidden' }}>
+                          <div style={{ width: `${pct}%`, height: '100%', background: 'var(--primary)' }} />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>Top Servicios / Productos Agendados</h3>
+                {reports.topServices.length === 0 ? (
+                  <div className="muted">Sin citas registradas en este periodo.</div>
+                ) : (
+                  <table className="table">
+                    <thead><tr><th>Servicio</th><th>Citas</th><th>Estimado</th></tr></thead>
+                    <tbody>
+                      {reports.topServices.map((t) => (
+                        <tr key={t.title}>
+                          <td>{t.title}</td>
+                          <td>{t.count}</td>
+                          <td>${t.revenue.toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* PRECIOS Y LISTAS */}
+        {clientTab === 'catalog' && (
+          <>
+            <h2 style={{ marginTop: 0 }}>Configuración de Precios y Listas</h2>
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>Agregar a la Lista de Precios</h3>
+              <form onSubmit={handleAddCatalog} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+                <input required placeholder="Nombre del servicio/producto" value={newItem.name} onChange={(e) => setNewItem({ ...newItem, name: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <input placeholder="Lista / Categoría" value={newItem.category} onChange={(e) => setNewItem({ ...newItem, category: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <input type="number" step="0.01" placeholder="Precio" value={newItem.price} onChange={(e) => setNewItem({ ...newItem, price: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <select value={newItem.currency} onChange={(e) => setNewItem({ ...newItem, currency: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }}>
+                  <option value="USD">USD ($)</option>
+                  <option value="VES">VES (Bs)</option>
+                  <option value="EUR">EUR (€)</option>
+                </select>
+                <input type="number" placeholder="Duración (min)" value={newItem.durationMinutes} onChange={(e) => setNewItem({ ...newItem, durationMinutes: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <input type="number" placeholder="Stock (opc.)" value={newItem.stock} onChange={(e) => setNewItem({ ...newItem, stock: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <input placeholder="Descripción" value={newItem.description} onChange={(e) => setNewItem({ ...newItem, description: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <button className="btn" type="submit">+ Agregar</button>
+              </form>
+            </div>
+
+            <div className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {categories.map((cat) => (
+                    <button key={cat} className={`btn sm ${catalogFilter === cat ? '' : 'secondary'}`} onClick={() => setCatalogFilter(cat)}>
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  placeholder="Buscar por nombre o categoría..."
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428', minWidth: 220 }}
+                />
+              </div>
+
+              <table className="table">
+                <thead>
+                  <tr><th>Nombre / Descripción</th><th>Lista</th><th>Precio</th><th>Duración / Stock</th><th>Estado</th><th>Acciones</th></tr>
+                </thead>
+                <tbody>
+                  {filteredCatalog.map((item) => (
+                    editingItemId === item.id ? (
+                      <tr key={item.id}>
+                        <td>
+                          <input value={editItemDraft.name} onChange={(e) => setEditItemDraft({ ...editItemDraft, name: e.target.value })} style={{ width: '100%', padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428', marginBottom: 4 }} />
+                          <input value={editItemDraft.description} onChange={(e) => setEditItemDraft({ ...editItemDraft, description: e.target.value })} style={{ width: '100%', padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428' }} />
+                        </td>
+                        <td><input value={editItemDraft.category} onChange={(e) => setEditItemDraft({ ...editItemDraft, category: e.target.value })} style={{ width: 100, padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428' }} /></td>
+                        <td>
+                          <input type="number" step="0.01" value={editItemDraft.price} onChange={(e) => setEditItemDraft({ ...editItemDraft, price: e.target.value })} style={{ width: 80, padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428' }} />
+                        </td>
+                        <td>
+                          <input type="number" placeholder="min" value={editItemDraft.durationMinutes} onChange={(e) => setEditItemDraft({ ...editItemDraft, durationMinutes: e.target.value })} style={{ width: 65, padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428', marginRight: 4 }} />
+                          <input type="number" placeholder="stock" value={editItemDraft.stock} onChange={(e) => setEditItemDraft({ ...editItemDraft, stock: e.target.value })} style={{ width: 65, padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428' }} />
+                        </td>
+                        <td>
+                          <label style={{ fontSize: '0.8rem' }}>
+                            <input type="checkbox" checked={editItemDraft.isActive} onChange={(e) => setEditItemDraft({ ...editItemDraft, isActive: e.target.checked })} /> Activo
+                          </label>
+                        </td>
+                        <td style={{ display: 'flex', gap: 6 }}>
+                          <button className="btn success sm" onClick={() => saveEditCatalog(item.id)}>Guardar</button>
+                          <button className="btn secondary sm" onClick={() => setEditingItemId(null)}>Cancelar</button>
+                        </td>
+                      </tr>
+                    ) : (
+                      <tr key={item.id}>
+                        <td><strong>{item.name}</strong><div className="muted" style={{ fontSize: '0.8rem' }}>{item.description}</div></td>
+                        <td><span className="badge">{item.category}</span></td>
+                        <td><strong>{item.currency} {item.price}</strong></td>
+                        <td className="muted">{item.durationMinutes ? `${item.durationMinutes} min` : '—'} / {item.stock ?? '∞'}</td>
+                        <td><span className={`badge ${item.isActive ? 'ok' : 'err'}`}>{item.isActive ? 'Activo' : 'Inactivo'}</span></td>
+                        <td style={{ display: 'flex', gap: 6 }}>
+                          <button className="btn secondary sm" onClick={() => startEditCatalog(item)}><Edit3 size={14} /></button>
+                          <button className="btn danger sm" onClick={() => handleDeleteCatalog(item.id)}><Trash2 size={14} /></button>
+                        </td>
+                      </tr>
+                    )
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+
+        {/* CHATS & CRM */}
+        {clientTab === 'inbox' && (
           <div className="inbox-grid">
             <div className="card contact-list" style={{ marginBottom: 0 }}>
               <h3 style={{ margin: '0 0 8px' }}>Conversaciones ({contacts.length})</h3>
@@ -477,9 +926,18 @@ export function App() {
             <div className="card chat-pane" style={{ marginBottom: 0 }}>
               {activeContact ? (
                 <>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)', paddingBottom: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)', paddingBottom: 10, flexWrap: 'wrap', gap: 8 }}>
                     <div>
-                      <strong>{activeContact.name}</strong> <span className="badge">{activeContact.stage}</span>
+                      <strong>{activeContact.name}</strong>{' '}
+                      <select
+                        value={activeContact.stage}
+                        onChange={(e) => handleUpdateStage(activeContact, e.target.value)}
+                        style={{ padding: '2px 8px', borderRadius: 99, border: '1px solid var(--border)', background: 'var(--surface-2)', fontSize: '0.78rem' }}
+                      >
+                        {['Nuevo', 'Cualificado', 'Cita Agendada', 'Cliente', 'Perdido'].map((st) => (
+                          <option key={st} value={st}>{st}</option>
+                        ))}
+                      </select>
                       <div className="muted" style={{ fontSize: '0.8rem' }}>{activeContact.notes || activeContact.phone}</div>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
@@ -516,42 +974,8 @@ export function App() {
           </div>
         )}
 
-        {tab === 'catalog' && (
-          <>
-            <h2 style={{ marginTop: 0 }}>Catálogo de Productos / Servicios / Propiedades</h2>
-            <div className="card">
-              <form onSubmit={handleAddCatalog} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
-                <input required placeholder="Nombre" value={newItem.name} onChange={(e) => setNewItem({ ...newItem, name: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
-                <input placeholder="Categoría" value={newItem.category} onChange={(e) => setNewItem({ ...newItem, category: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
-                <input type="number" step="0.01" placeholder="Precio USD" value={newItem.price} onChange={(e) => setNewItem({ ...newItem, price: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
-                <input type="number" placeholder="Duración (min)" value={newItem.durationMinutes} onChange={(e) => setNewItem({ ...newItem, durationMinutes: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
-                <input type="number" placeholder="Stock (opcional)" value={newItem.stock} onChange={(e) => setNewItem({ ...newItem, stock: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
-                <input placeholder="Descripción breve" value={newItem.description} onChange={(e) => setNewItem({ ...newItem, description: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
-                <button className="btn" type="submit">+ Agregar</button>
-              </form>
-            </div>
-            <div className="card">
-              <table className="table">
-                <thead>
-                  <tr><th>Nombre</th><th>Categoría</th><th>Precio</th><th>Duración / Stock</th><th></th></tr>
-                </thead>
-                <tbody>
-                  {catalog.map((item) => (
-                    <tr key={item.id}>
-                      <td><strong>{item.name}</strong><div className="muted" style={{ fontSize: '0.8rem' }}>{item.description}</div></td>
-                      <td><span className="badge">{item.category}</span></td>
-                      <td>{item.currency} {item.price}</td>
-                      <td className="muted">{item.durationMinutes ? `${item.durationMinutes} min` : '—'} / {item.stock ?? '∞'}</td>
-                      <td><button className="btn danger sm" onClick={() => handleDeleteCatalog(item.id)}><Trash2 size={14} /></button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-
-        {tab === 'appointments' && (
+        {/* AGENDA / CITAS */}
+        {clientTab === 'appointments' && (
           <>
             <h2 style={{ marginTop: 0 }}>Agenda y Citas Confirmadas</h2>
             <div className="card">
@@ -581,9 +1005,10 @@ export function App() {
           </>
         )}
 
-        {tab === 'config' && aiConfig && (
+        {/* CONFIGURACIÓN, WHATSAPP, CLAVE GEMINI, PALETA Y PRIVACIDAD */}
+        {clientTab === 'config' && aiConfig && (
           <>
-            <h2 style={{ marginTop: 0 }}>IA, WhatsApp Propio, Seguridad y Privacidad</h2>
+            <h2 style={{ marginTop: 0 }}>Configuración — IA, WhatsApp, Marca y Privacidad</h2>
             <div className="card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div>
@@ -591,7 +1016,7 @@ export function App() {
                     <QrCode size={18} /> WhatsApp Dedicado ({aiConfig.whatsAppAutomationPhone || aiConfig.evolutionInstanceName})
                     {aiConfig.webhookProtected && <span className="badge ok">Webhook Cifrado</span>}
                   </h3>
-                  <div className="muted">Cada empresa usa su propia instancia aislada y su propio número de WhatsApp para la automatización.</div>
+                  <div className="muted">Conecta el número propio del negocio escaneando el QR de Evolution API.</div>
                 </div>
                 <button className="btn" onClick={handleConnectWhatsApp}>Generar QR / Verificar Estado</button>
               </div>
@@ -702,6 +1127,7 @@ export function App() {
                   <input value={aiConfig.logoUrl || ''} onChange={(e) => setAiConfig({ ...aiConfig, logoUrl: e.target.value })} placeholder="https://..." />
                 </div>
               </div>
+
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input type="checkbox" checked={aiConfig.isBotEnabled} onChange={(e) => setAiConfig({ ...aiConfig, isBotEnabled: e.target.checked })} />

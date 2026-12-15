@@ -125,6 +125,45 @@ export interface AuditLogItem {
   createdAtUtc: string;
 }
 
+export interface AdminTenantItem {
+  id: string;
+  name: string;
+  slug: string;
+  businessType: string;
+  plan: string;
+  isActive: boolean;
+  phone: string;
+  whatsAppAutomationPhone: string;
+  evolutionInstanceName: string;
+  primaryColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  accentColor: string;
+  hasCustomGeminiKey: boolean;
+  contactsCount: number;
+  appointmentsCount: number;
+  catalogCount: number;
+  createdAtUtc: string;
+}
+
+export interface ReportData {
+  days: number;
+  totalContacts: number;
+  newContactsPeriod: number;
+  conversionRate: number;
+  totalAppointments: number;
+  confirmedAppointments: number;
+  completedAppointments: number;
+  cancelledAppointments: number;
+  estimatedRevenue: number;
+  totalMessages: number;
+  customerMessages: number;
+  aiMessages: number;
+  humanMessages: number;
+  stageCounts: { stage: string; count: number }[];
+  topServices: { title: string; count: number; revenue: number }[];
+}
+
 export async function apiFetch<T = unknown>(
   path: string,
   options: RequestInit = {},

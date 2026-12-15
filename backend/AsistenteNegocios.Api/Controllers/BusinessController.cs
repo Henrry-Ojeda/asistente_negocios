@@ -68,6 +68,7 @@ public class BusinessController : ControllerBase
     private readonly EvolutionApiClient _evolution;
     private readonly GeminiAssistantService _ai;
     private readonly SecretProtector _protector;
+    private readonly TenantProvisioningService _provisioning;
     private readonly IHubContext<InboxHub> _hub;
     private readonly IConfiguration _config;
 
@@ -78,6 +79,7 @@ public class BusinessController : ControllerBase
         EvolutionApiClient evolution,
         GeminiAssistantService ai,
         SecretProtector protector,
+        TenantProvisioningService provisioning,
         IHubContext<InboxHub> hub,
         IConfiguration config)
     {
@@ -87,6 +89,7 @@ public class BusinessController : ControllerBase
         _evolution = evolution;
         _ai = ai;
         _protector = protector;
+        _provisioning = provisioning;
         _hub = hub;
         _config = config;
     }
@@ -571,12 +574,81 @@ public class BusinessController : ControllerBase
         return Ok(new { instance = tenant.EvolutionInstanceName, state, connected = state.Equals("open", StringComparison.OrdinalIgnoreCase) });
     }
 
-    // --- SUPERADMIN: LISTAR TODOS LOS NEGOCIOS ---
+    // --- REPORTES Y ANALÍTICA POR EMPRESA ---
+    [HttpGet("reports")]
+    public async Task<IActionResult> GetReports([FromQuery] int days = 30, CancellationToken ct = default)
+    {
+        RequireTenantId();
+        days = Math.Clamp(days, 1, 365);
+        var sinceUtc = DateTime.UtcNow.AddDays(-days);
+
+        var contacts = await _db.Contacts.ToListAsync(ct);
+        var stageCounts = contacts
+            .GroupBy(c => string.IsNullOrWhiteSpace(c.Stage) ? "Nuevo" : c.Stage)
+            .Select(g => new { stage = g.Key, count = g.Count() })
+            .OrderByDescending(x => x.count)
+            .ToList();
+
+        var appts = await _db.Appointments
+            .Include(a => a.CatalogItem)
+            .Where(a => a.CreatedAtUtc >= sinceUtc)
+            .ToListAsync(ct);
+
+        var confirmedOrDone = appts.Where(a => a.Status == AppointmentStatus.Confirmada || a.Status == AppointmentStatus.Completada).ToList();
+        var estimatedRevenue = confirmedOrDone.Sum(a => a.CatalogItem?.Price ?? 0m);
+
+        var topServices = appts
+            .GroupBy(a => a.Title)
+            .Select(g => new
+            {
+                title = g.Key,
+                count = g.Count(),
+                revenue = g.Where(x => x.Status != AppointmentStatus.Cancelada).Sum(x => x.CatalogItem?.Price ?? 0m)
+            })
+            .OrderByDescending(x => x.count)
+            .Take(8)
+            .ToList();
+
+        var msgs = await _db.Messages
+            .Where(m => m.CreatedAtUtc >= sinceUtc)
+            .GroupBy(m => m.Sender)
+            .Select(g => new { sender = g.Key.ToString(), count = g.Count() })
+            .ToListAsync(ct);
+
+        var totalMessages = msgs.Sum(x => x.count);
+        var aiHandled = msgs.FirstOrDefault(x => x.sender == nameof(MessageSender.Ai))?.count ?? 0;
+        var humanHandled = msgs.FirstOrDefault(x => x.sender == nameof(MessageSender.HumanAgent))?.count ?? 0;
+        var customerMsgs = msgs.FirstOrDefault(x => x.sender == nameof(MessageSender.Customer))?.count ?? 0;
+        var convertedCount = contacts.Count(c => c.Stage is "Cita Agendada" or "Cliente");
+        var conversionRate = contacts.Count == 0 ? 0 : Math.Round((double)convertedCount * 100.0 / contacts.Count, 1);
+
+        return Ok(new
+        {
+            days,
+            totalContacts = contacts.Count,
+            newContactsPeriod = contacts.Count(c => c.CreatedAtUtc >= sinceUtc),
+            conversionRate,
+            totalAppointments = appts.Count,
+            confirmedAppointments = appts.Count(a => a.Status == AppointmentStatus.Confirmada),
+            completedAppointments = appts.Count(a => a.Status == AppointmentStatus.Completada),
+            cancelledAppointments = appts.Count(a => a.Status == AppointmentStatus.Cancelada),
+            estimatedRevenue,
+            totalMessages,
+            customerMessages = customerMsgs,
+            aiMessages = aiHandled,
+            humanMessages = humanHandled,
+            stageCounts,
+            topServices
+        });
+    }
+
+    // --- SUPERADMIN: SAAS MANAGER (GESTIÓN DE EMPRESAS) ---
     [Authorize(Roles = "SuperAdmin")]
     [HttpGet("admin/tenants")]
     public async Task<IActionResult> ListAllTenants(CancellationToken ct)
     {
         var list = await _db.Tenants
+            .IgnoreQueryFilters()
             .OrderByDescending(t => t.CreatedAtUtc)
             .Select(t => new
             {
@@ -586,10 +658,62 @@ public class BusinessController : ControllerBase
                 BusinessType = t.BusinessType.ToString(),
                 t.Plan,
                 t.IsActive,
+                t.Phone,
+                t.WhatsAppAutomationPhone,
                 t.EvolutionInstanceName,
+                t.PrimaryColor,
+                t.BackgroundColor,
+                t.SurfaceColor,
+                t.AccentColor,
+                HasCustomGeminiKey = t.AiConfig != null && !string.IsNullOrEmpty(t.AiConfig.GeminiApiKeyEncrypted),
+                ContactsCount = t.Contacts.Count,
+                AppointmentsCount = t.Appointments.Count,
+                CatalogCount = t.CatalogItems.Count,
                 t.CreatedAtUtc
             })
             .ToListAsync(ct);
         return Ok(list);
+    }
+
+    [Authorize(Roles = "SuperAdmin")]
+    [HttpPost("admin/tenants")]
+    public async Task<IActionResult> AdminCreateTenant([FromBody] CreateTenantRequest req, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(req.BusinessName) || string.IsNullOrWhiteSpace(req.OwnerEmail) || string.IsNullOrWhiteSpace(req.OwnerPassword))
+            return BadRequest(new { message = "Completa el nombre del negocio, correo y contraseña del cliente." });
+
+        try
+        {
+            var (tenant, user) = await _provisioning.CreateTenantWithTemplateAsync(req, ct);
+            return Ok(new
+            {
+                tenant = new
+                {
+                    tenant.Id,
+                    tenant.Name,
+                    tenant.Slug,
+                    BusinessType = tenant.BusinessType.ToString(),
+                    tenant.EvolutionInstanceName,
+                    tenant.WhatsAppAutomationPhone,
+                    tenant.PrimaryColor
+                },
+                adminUser = new { user.Id, user.FullName, user.Email }
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
+    [Authorize(Roles = "SuperAdmin")]
+    [HttpPatch("admin/tenants/{id:guid}/toggle")]
+    public async Task<IActionResult> AdminToggleTenant(Guid id, CancellationToken ct)
+    {
+        var tenant = await _db.Tenants.IgnoreQueryFilters().FirstOrDefaultAsync(t => t.Id == id, ct);
+        if (tenant is null) return NotFound();
+        tenant.IsActive = !tenant.IsActive;
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { tenant.Id, tenant.IsActive });
     }
 }

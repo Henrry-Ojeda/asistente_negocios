@@ -6,9 +6,9 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:5080',
-      '/hubs': { target: 'http://localhost:5080', ws: true },
-      '/health': 'http://localhost:5080',
+      '/api': 'http://127.0.0.1:5080',
+      '/hubs': { target: 'http://127.0.0.1:5080', ws: true },
+      '/health': 'http://127.0.0.1:5080',
     },
   },
 });
