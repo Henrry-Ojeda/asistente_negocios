@@ -23,7 +23,8 @@ public class MultiTenantAndBookingTests
         var (db, ctx) = CreateInMemoryDb(nameof(MultiTenantIsolation_GlobalQueryFilter_PreventsCrossTenantDataLeak));
         ctx.SetTenant(null, isSuperAdmin: true);
 
-        var prov = new TenantProvisioningService(db);
+        var protector = new SecretProtector("test-master-secret-key-2026");
+        var prov = new TenantProvisioningService(db, protector);
         var (barber, barberAdmin) = await prov.CreateTenantWithTemplateAsync(new CreateTenantRequest(
             "Barbería El Clásico", BusinessType.Barbershop, "Luis", "luis@barber.com", "Pass123!"));
         var (realty, _) = await prov.CreateTenantWithTemplateAsync(new CreateTenantRequest(
@@ -53,7 +54,8 @@ public class MultiTenantAndBookingTests
         var (db, ctx) = CreateInMemoryDb(nameof(AvailabilityService_BlocksOverlappingSlots_AndAllowsFreeSlots));
         ctx.SetTenant(null, isSuperAdmin: true);
 
-        var prov = new TenantProvisioningService(db);
+        var protector = new SecretProtector("test-master-secret-key-2026");
+        var prov = new TenantProvisioningService(db, protector);
         var (salon, _) = await prov.CreateTenantWithTemplateAsync(new CreateTenantRequest(
             "Salón Glam", BusinessType.BeautySalon, "Sofía", "sofia@glam.com", "Pass123!"));
 
@@ -100,5 +102,38 @@ public class MultiTenantAndBookingTests
         Assert.DoesNotContain(slots, s => s.StartLocal == "10:00");
         Assert.DoesNotContain(slots, s => s.StartLocal == "10:30");
         Assert.Contains(slots, s => s.StartLocal == "11:00");
+    }
+
+    [Fact]
+    public async Task SecretProtector_EncryptsTenantGeminiKey_AndGeneratesUniqueWebhookSecrets()
+    {
+        var (db, ctx) = CreateInMemoryDb(nameof(SecretProtector_EncryptsTenantGeminiKey_AndGeneratesUniqueWebhookSecrets));
+        ctx.SetTenant(null, isSuperAdmin: true);
+
+        var protector = new SecretProtector("master-key-prod-123456");
+        var wrongProtector = new SecretProtector("other-master-key-999999");
+        var prov = new TenantProvisioningService(db, protector);
+
+        const string rawKey = "AIzaSyDemoCompanySecretKey9999";
+        var (t1, _) = await prov.CreateTenantWithTemplateAsync(new CreateTenantRequest(
+            "Tienda Moda", BusinessType.ClothingStore, "Elena", "elena@moda.com", "Pass123!",
+            WhatsAppAutomationPhone: "+584121110000",
+            GeminiApiKey: rawKey));
+
+        var (t2, _) = await prov.CreateTenantWithTemplateAsync(new CreateTenantRequest(
+            "Clínica Salud", BusinessType.Clinic, "Dr. Juan", "juan@clinica.com", "Pass123!",
+            WhatsAppAutomationPhone: "+584142220000"));
+
+        Assert.Equal("+584121110000", t1.WhatsAppAutomationPhone);
+        Assert.False(string.IsNullOrWhiteSpace(t1.WebhookSecret));
+        Assert.False(string.IsNullOrWhiteSpace(t2.WebhookSecret));
+        Assert.NotEqual(t1.WebhookSecret, t2.WebhookSecret);
+
+        var cfg1 = await db.AiConfigs.IgnoreQueryFilters().FirstAsync(c => c.TenantId == t1.Id);
+        Assert.NotEqual(rawKey, cfg1.GeminiApiKeyEncrypted);
+        Assert.DoesNotContain("AIzaSy", cfg1.GeminiApiKeyEncrypted);
+        Assert.Equal(rawKey, protector.Decrypt(cfg1.GeminiApiKeyEncrypted));
+        Assert.Equal(string.Empty, wrongProtector.Decrypt(cfg1.GeminiApiKeyEncrypted));
+        Assert.Equal("AIza••••9999", cfg1.GeminiKeyHint);
     }
 }

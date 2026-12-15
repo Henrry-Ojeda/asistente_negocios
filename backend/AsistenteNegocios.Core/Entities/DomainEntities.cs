@@ -41,10 +41,14 @@ public class Tenant
     public string Slug { get; set; } = string.Empty;
     public BusinessType BusinessType { get; set; } = BusinessType.Custom;
     public string Phone { get; set; } = string.Empty;
+    public string WhatsAppAutomationPhone { get; set; } = string.Empty;
     public string OwnerWhatsAppJid { get; set; } = string.Empty;
     public string Address { get; set; } = string.Empty;
     public string TimeZoneId { get; set; } = "America/Caracas";
     public string EvolutionInstanceName { get; set; } = string.Empty;
+    public string WebhookSecret { get; set; } = string.Empty;
+    public int DataRetentionDays { get; set; } = 90;
+    public string PrivacyNotice { get; set; } = "Tus datos se usan únicamente para atender tu consulta y gestionar tus citas con este negocio.";
     public string Plan { get; set; } = "Pro";
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
@@ -83,6 +87,9 @@ public class AiConfig : ITenantEntity
     public bool IsBotEnabled { get; set; } = true;
     public string MorningSummaryHour { get; set; } = "08:00";
     public int ReminderMinutesBefore { get; set; } = 120;
+    public string GeminiApiKeyEncrypted { get; set; } = string.Empty;
+    public string GeminiKeyHint { get; set; } = string.Empty;
+    public string GeminiModel { get; set; } = string.Empty;
     public DateTime? LastMorningSummaryDateUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
@@ -160,4 +167,14 @@ public class Appointment : ITenantEntity
     public Tenant? Tenant { get; set; }
     public Contact? Contact { get; set; }
     public CatalogItem? CatalogItem { get; set; }
+}
+
+public class AuditLog : ITenantEntity
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid TenantId { get; set; }
+    public Guid? UserId { get; set; }
+    public string Action { get; set; } = string.Empty;
+    public string Detail { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }

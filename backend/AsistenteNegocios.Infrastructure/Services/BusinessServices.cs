@@ -16,6 +16,8 @@ public record CreateTenantRequest(
     string OwnerEmail,
     string OwnerPassword,
     string Phone = "",
+    string WhatsAppAutomationPhone = "",
+    string GeminiApiKey = "",
     string Address = "",
     string TimeZoneId = "America/Caracas"
 );
@@ -23,8 +25,13 @@ public record CreateTenantRequest(
 public class TenantProvisioningService
 {
     private readonly AppDbContext _db;
+    private readonly SecretProtector _protector;
 
-    public TenantProvisioningService(AppDbContext db) => _db = db;
+    public TenantProvisioningService(AppDbContext db, SecretProtector protector)
+    {
+        _db = db;
+        _protector = protector;
+    }
 
     public static string Slugify(string input)
     {
@@ -53,12 +60,15 @@ public class TenantProvisioningService
             Slug = slug,
             BusinessType = req.BusinessType,
             Phone = req.Phone.Trim(),
+            WhatsAppAutomationPhone = (req.WhatsAppAutomationPhone ?? "").Trim(),
             Address = req.Address.Trim(),
             TimeZoneId = string.IsNullOrWhiteSpace(req.TimeZoneId) ? "America/Caracas" : req.TimeZoneId.Trim(),
             EvolutionInstanceName = $"asistente_{slug.Replace("-", "_")}",
+            WebhookSecret = SecretProtector.GenerateWebhookSecret(),
             IsActive = true
         };
 
+        var rawGeminiKey = (req.GeminiApiKey ?? "").Trim();
         var aiConfig = new AiConfig
         {
             TenantId = tenant.Id,
@@ -66,6 +76,8 @@ public class TenantProvisioningService
             Tone = tpl.DefaultTone,
             SystemPrompt = tpl.SystemPrompt,
             BusinessHoursJson = tpl.DefaultBusinessHoursJson,
+            GeminiApiKeyEncrypted = string.IsNullOrWhiteSpace(rawGeminiKey) ? "" : _protector.Encrypt(rawGeminiKey),
+            GeminiKeyHint = string.IsNullOrWhiteSpace(rawGeminiKey) ? "" : SecretProtector.MaskKey(rawGeminiKey),
             IsBotEnabled = true
         };
 

@@ -21,6 +21,7 @@ public class AppDbContext : DbContext
     public DbSet<Contact> Contacts => Set<Contact>();
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<Appointment> Appointments => Set<Appointment>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -115,6 +116,14 @@ public class AppDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(x => x.CatalogItemId)
                 .OnDelete(DeleteBehavior.SetNull);
+            e.HasQueryFilter(x => _tenantContext.IsSuperAdmin || (_tenantContext.TenantId.HasValue && x.TenantId == _tenantContext.TenantId.Value));
+        });
+
+        modelBuilder.Entity<AuditLog>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.TenantId, x.CreatedAtUtc });
+            e.Property(x => x.Action).HasMaxLength(80).IsRequired();
             e.HasQueryFilter(x => _tenantContext.IsSuperAdmin || (_tenantContext.TenantId.HasValue && x.TenantId == _tenantContext.TenantId.Value));
         });
     }

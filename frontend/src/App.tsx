@@ -10,6 +10,7 @@ import {
   QrCode,
   Send,
   Settings,
+  ShieldCheck,
   Sparkles,
   Trash2,
   UserCheck,
@@ -18,6 +19,7 @@ import {
   apiFetch,
   type AiConfigData,
   type AppointmentItem,
+  type AuditLogItem,
   type AuthUser,
   type CatalogItem,
   type ChatMessage,
@@ -44,6 +46,8 @@ export function App() {
   const [password, setPassword] = useState('');
   const [businessName, setBusinessName] = useState('');
   const [ownerName, setOwnerName] = useState('');
+  const [regBotPhone, setRegBotPhone] = useState('');
+  const [regGeminiKey, setRegGeminiKey] = useState('');
   const [businessType, setBusinessType] = useState<number>(0);
 
   // App data
@@ -54,6 +58,8 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [aiConfig, setAiConfig] = useState<AiConfigData | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [newGeminiKey, setNewGeminiKey] = useState('');
   const [qrData, setQrData] = useState<{ connected: boolean; state: string; qrBase64?: string | null } | null>(null);
 
   // Inputs
@@ -72,18 +78,20 @@ export function App() {
       setUser(me.user);
       setTenant(me.tenant);
       if (me.tenant) {
-        const [d, cat, cts, appts, cfg] = await Promise.all([
+        const [d, cat, cts, appts, cfg, audits] = await Promise.all([
           apiFetch<DashboardStats>('/api/dashboard', {}, jwt),
           apiFetch<CatalogItem[]>('/api/catalog', {}, jwt),
           apiFetch<ContactItem[]>('/api/contacts', {}, jwt),
           apiFetch<AppointmentItem[]>('/api/appointments', {}, jwt),
           apiFetch<AiConfigData>('/api/ai-config', {}, jwt),
+          apiFetch<AuditLogItem[]>('/api/security/audit', {}, jwt).catch(() => []),
         ]);
         setStats(d);
         setCatalog(cat);
         setContacts(cts);
         setAppointments(appts);
         setAiConfig(cfg);
+        setAuditLogs(audits);
       }
     } catch {
       localStorage.removeItem('an_token');
@@ -143,6 +151,8 @@ export function App() {
             ownerName,
             ownerEmail: email,
             ownerPassword: password,
+            whatsAppAutomationPhone: regBotPhone,
+            geminiApiKey: regGeminiKey,
           }),
         });
         localStorage.setItem('an_token', res.token);
@@ -209,6 +219,16 @@ export function App() {
     loadAll(token);
   };
 
+  const handleEraseContact = async (c: ContactItem) => {
+    if (!token) return;
+    if (!window.confirm(`¿Borrar definitivamente a ${c.name}, su historial de mensajes y citas (Derecho al olvido)?`)) return;
+    await apiFetch(`/api/contacts/${c.id}`, { method: 'DELETE' }, token);
+    setSelectedContactId(null);
+    setMessages([]);
+    setNotice(`Datos de ${c.name} eliminados permanentemente.`);
+    loadAll(token);
+  };
+
   const handleSimulate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !simInput.trim()) return;
@@ -226,7 +246,7 @@ export function App() {
     }
   };
 
-  const handleSaveConfig = async (e: React.FormEvent) => {
+  const handleSaveConfig = async (e: React.FormEvent, clearKey = false) => {
     e.preventDefault();
     if (!token || !aiConfig) return;
     await apiFetch('/api/ai-config', {
@@ -242,11 +262,19 @@ export function App() {
         morningSummaryHour: aiConfig.morningSummaryHour,
         reminderMinutesBefore: aiConfig.reminderMinutesBefore,
         phone: aiConfig.phone,
+        whatsAppAutomationPhone: aiConfig.whatsAppAutomationPhone,
         ownerWhatsAppJid: aiConfig.ownerWhatsAppJid,
         address: aiConfig.address,
+        geminiApiKey: clearKey ? '' : newGeminiKey,
+        clearGeminiApiKey: clearKey,
+        geminiModel: aiConfig.geminiModel,
+        dataRetentionDays: aiConfig.dataRetentionDays,
+        privacyNotice: aiConfig.privacyNotice,
       }),
     }, token);
-    setNotice('Configuración guardada correctamente.');
+    setNewGeminiKey('');
+    setNotice(clearKey ? 'API Key propia eliminada.' : 'Configuración de IA, WhatsApp y Privacidad guardada.');
+    loadAll(token);
   };
 
   const handleConnectWhatsApp = async () => {
@@ -313,6 +341,14 @@ export function App() {
                 <div className="field">
                   <label>Tu nombre</label>
                   <input required value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="Ej. Henrry Ojeda" />
+                </div>
+                <div className="field">
+                  <label>Número WhatsApp propio para el Bot (opcional)</label>
+                  <input value={regBotPhone} onChange={(e) => setRegBotPhone(e.target.value)} placeholder="Ej. +584121234567" />
+                </div>
+                <div className="field">
+                  <label>API Key de Gemini propia de tu empresa (opcional, cifrada AES-256)</label>
+                  <input type="password" value={regGeminiKey} onChange={(e) => setRegGeminiKey(e.target.value)} placeholder="AIza..." />
                 </div>
               </>
             )}
@@ -412,9 +448,14 @@ export function App() {
                       <strong>{activeContact.name}</strong> <span className="badge">{activeContact.stage}</span>
                       <div className="muted" style={{ fontSize: '0.8rem' }}>{activeContact.notes || activeContact.phone}</div>
                     </div>
-                    <button className={`btn sm ${activeContact.botPaused ? 'success' : 'secondary'}`} onClick={() => toggleBotPause(activeContact)}>
-                      {activeContact.botPaused ? <><Bot size={15} /> Reactivar IA</> : <><UserCheck size={15} /> Tomar Control Humano</>}
-                    </button>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button className={`btn sm ${activeContact.botPaused ? 'success' : 'secondary'}`} onClick={() => toggleBotPause(activeContact)}>
+                        {activeContact.botPaused ? <><Bot size={15} /> Reactivar IA</> : <><UserCheck size={15} /> Tomar Control Humano</>}
+                      </button>
+                      <button className="btn danger sm" title="Borrar datos del cliente (Privacidad)" onClick={() => handleEraseContact(activeContact)}>
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
                   <div className="chat-messages">
                     {messages.map((m) => (
@@ -508,12 +549,15 @@ export function App() {
 
         {tab === 'config' && aiConfig && (
           <>
-            <h2 style={{ marginTop: 0 }}>Personalidad IA & Conexión WhatsApp</h2>
+            <h2 style={{ marginTop: 0 }}>IA, WhatsApp Propio, Seguridad y Privacidad</h2>
             <div className="card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div>
-                  <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}><QrCode size={18} /> WhatsApp ({aiConfig.evolutionInstanceName})</h3>
-                  <div className="muted">Conecta el número del negocio escaneando el código QR de Evolution API.</div>
+                  <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <QrCode size={18} /> WhatsApp Dedicado ({aiConfig.whatsAppAutomationPhone || aiConfig.evolutionInstanceName})
+                    {aiConfig.webhookProtected && <span className="badge ok">Webhook Cifrado</span>}
+                  </h3>
+                  <div className="muted">Cada empresa usa su propia instancia aislada y su propio número de WhatsApp para la automatización.</div>
                 </div>
                 <button className="btn" onClick={handleConnectWhatsApp}>Generar QR / Verificar Estado</button>
               </div>
@@ -529,8 +573,33 @@ export function App() {
               )}
             </div>
 
-            <form className="card" onSubmit={handleSaveConfig}>
+            <form className="card" onSubmit={(e) => handleSaveConfig(e, false)}>
+              <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><ShieldCheck size={18} /> Clave Gemini Propia (BYOK) y Línea de Automatización</h3>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="field">
+                  <label>Número WhatsApp propio de automatización (Bot)</label>
+                  <input value={aiConfig.whatsAppAutomationPhone} onChange={(e) => setAiConfig({ ...aiConfig, whatsAppAutomationPhone: e.target.value })} placeholder="+584121234567" />
+                </div>
+                <div className="field">
+                  <label>WhatsApp del Dueño (resumen matutino y alertas)</label>
+                  <input value={aiConfig.ownerWhatsAppJid} onChange={(e) => setAiConfig({ ...aiConfig, ownerWhatsAppJid: e.target.value })} placeholder="584129876543" />
+                </div>
+                <div className="field">
+                  <label>
+                    Gemini API Key de esta empresa (cifrada AES-256-GCM){' '}
+                    {aiConfig.hasCustomGeminiKey && <span className="badge ok">Activa: {aiConfig.geminiKeyHint}</span>}
+                  </label>
+                  <input
+                    type="password"
+                    value={newGeminiKey}
+                    onChange={(e) => setNewGeminiKey(e.target.value)}
+                    placeholder={aiConfig.hasCustomGeminiKey ? 'Dejar vacío para mantener la clave actual' : 'Pega aquí tu AIza...'}
+                  />
+                </div>
+                <div className="field">
+                  <label>Modelo Gemini (opcional)</label>
+                  <input value={aiConfig.geminiModel} onChange={(e) => setAiConfig({ ...aiConfig, geminiModel: e.target.value })} placeholder="gemini-2.5-flash" />
+                </div>
                 <div className="field">
                   <label>Nombre del Asistente</label>
                   <input value={aiConfig.assistantName} onChange={(e) => setAiConfig({ ...aiConfig, assistantName: e.target.value })} />
@@ -540,13 +609,17 @@ export function App() {
                   <input value={aiConfig.tone} onChange={(e) => setAiConfig({ ...aiConfig, tone: e.target.value })} />
                 </div>
                 <div className="field">
-                  <label>WhatsApp del Dueño (para resumen matutino)</label>
-                  <input value={aiConfig.ownerWhatsAppJid} onChange={(e) => setAiConfig({ ...aiConfig, ownerWhatsAppJid: e.target.value })} placeholder="584121234567" />
-                </div>
-                <div className="field">
                   <label>Dirección del negocio</label>
                   <input value={aiConfig.address} onChange={(e) => setAiConfig({ ...aiConfig, address: e.target.value })} />
                 </div>
+                <div className="field">
+                  <label>Retención automática de chats (días — Privacidad)</label>
+                  <input type="number" min={7} max={3650} value={aiConfig.dataRetentionDays} onChange={(e) => setAiConfig({ ...aiConfig, dataRetentionDays: Number(e.target.value) || 90 })} />
+                </div>
+              </div>
+              <div className="field">
+                <label>Aviso de Privacidad del negocio</label>
+                <input value={aiConfig.privacyNotice} onChange={(e) => setAiConfig({ ...aiConfig, privacyNotice: e.target.value })} />
               </div>
               <div className="field">
                 <label>Instrucciones del sistema (Prompt del negocio)</label>
@@ -556,14 +629,39 @@ export function App() {
                 <label>Horarios de atención (JSON por día)</label>
                 <input value={aiConfig.businessHoursJson} onChange={(e) => setAiConfig({ ...aiConfig, businessHoursJson: e.target.value })} />
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input type="checkbox" checked={aiConfig.isBotEnabled} onChange={(e) => setAiConfig({ ...aiConfig, isBotEnabled: e.target.checked })} />
                   Asistente IA activo automáticamente en WhatsApp
                 </label>
-                <button className="btn" type="submit">Guardar Configuración</button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {aiConfig.hasCustomGeminiKey && (
+                    <button className="btn danger sm" type="button" onClick={(e) => handleSaveConfig(e, true)}>Quitar Key Propia</button>
+                  )}
+                  <button className="btn" type="submit">Guardar Configuración</button>
+                </div>
               </div>
             </form>
+
+            <div className="card">
+              <h3 style={{ marginTop: 0 }}>Registro de Auditoría y Seguridad (Últimos eventos)</h3>
+              {auditLogs.length === 0 ? (
+                <div className="muted">Sin eventos de auditoría registrados todavía.</div>
+              ) : (
+                <table className="table">
+                  <thead><tr><th>Fecha</th><th>Acción</th><th>Detalle</th></tr></thead>
+                  <tbody>
+                    {auditLogs.slice(0, 12).map((a) => (
+                      <tr key={a.id}>
+                        <td className="muted">{new Date(a.createdAtUtc).toLocaleString()}</td>
+                        <td><span className="badge">{a.action}</span></td>
+                        <td>{a.detail}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </>
         )}
       </main>

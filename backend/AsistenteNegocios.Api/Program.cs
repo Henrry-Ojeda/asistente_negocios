@@ -1,4 +1,5 @@
 using System.Text;
+using System.Threading.RateLimiting;
 using AsistenteNegocios.Api.Hubs;
 using AsistenteNegocios.Api.Middleware;
 using AsistenteNegocios.Api.Services;
@@ -6,6 +7,7 @@ using AsistenteNegocios.Core.Interfaces;
 using AsistenteNegocios.Infrastructure.Persistence;
 using AsistenteNegocios.Infrastructure.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -18,9 +20,23 @@ var connStr = builder.Configuration.GetConnectionString("DefaultConnection")
 builder.Services.AddScoped<ITenantContext, TenantContext>();
 builder.Services.AddDbContext<AppDbContext>(opt => opt.UseSqlServer(connStr));
 
+builder.Services.AddSingleton(new SecretProtector(
+    builder.Configuration["Security:EncryptionKey"]
+    ?? builder.Configuration["Jwt:Key"]
+    ?? "AsistenteNegocios_SuperSecret_DevKey_2026_ChangeInProduction!"));
 builder.Services.AddScoped<TenantProvisioningService>();
 builder.Services.AddScoped<AvailabilityService>();
 builder.Services.AddScoped<JwtTokenService>();
+builder.Services.AddRateLimiter(opt =>
+{
+    opt.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    opt.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 15, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    opt.AddPolicy("webhook", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1), QueueLimit = 5 }));
+});
 builder.Services.AddHttpClient<EvolutionApiClient>(c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddHttpClient<GeminiAssistantService>(c => c.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddHostedService<ReminderBackgroundService>();
@@ -112,7 +128,17 @@ if (!app.Environment.IsEnvironment("Testing"))
 
 app.UseSwagger();
 app.UseSwaggerUI();
+app.Use(async (ctx, next) =>
+{
+    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    ctx.Response.Headers["X-Frame-Options"] = "DENY";
+    ctx.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+    ctx.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
+    ctx.Response.Headers["X-XSS-Protection"] = "0";
+    await next();
+});
 app.UseCors();
+app.UseRateLimiter();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 

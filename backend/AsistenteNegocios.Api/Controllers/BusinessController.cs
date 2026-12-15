@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Claims;
 using AsistenteNegocios.Api.Hubs;
 using AsistenteNegocios.Core.Entities;
 using AsistenteNegocios.Core.Interfaces;
@@ -22,8 +23,14 @@ public record UpdateAiConfigDto(
     string MorningSummaryHour,
     int ReminderMinutesBefore,
     string? Phone,
+    string? WhatsAppAutomationPhone,
     string? OwnerWhatsAppJid,
-    string? Address
+    string? Address,
+    string? GeminiApiKey,
+    bool ClearGeminiApiKey,
+    string? GeminiModel,
+    int? DataRetentionDays,
+    string? PrivacyNotice
 );
 
 public record CatalogItemDto(
@@ -55,6 +62,7 @@ public class BusinessController : ControllerBase
     private readonly AvailabilityService _availability;
     private readonly EvolutionApiClient _evolution;
     private readonly GeminiAssistantService _ai;
+    private readonly SecretProtector _protector;
     private readonly IHubContext<InboxHub> _hub;
     private readonly IConfiguration _config;
 
@@ -64,6 +72,7 @@ public class BusinessController : ControllerBase
         AvailabilityService availability,
         EvolutionApiClient evolution,
         GeminiAssistantService ai,
+        SecretProtector protector,
         IHubContext<InboxHub> hub,
         IConfiguration config)
     {
@@ -72,12 +81,27 @@ public class BusinessController : ControllerBase
         _availability = availability;
         _evolution = evolution;
         _ai = ai;
+        _protector = protector;
         _hub = hub;
         _config = config;
     }
 
     private Guid RequireTenantId() =>
         _tenantCtx.TenantId ?? throw new UnauthorizedAccessException("Selecciona un negocio activo.");
+
+    private Guid? CurrentUserId() =>
+        Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var uid) ? uid : null;
+
+    private void AddAudit(Guid tenantId, string action, string detail)
+    {
+        _db.AuditLogs.Add(new AuditLog
+        {
+            TenantId = tenantId,
+            UserId = CurrentUserId(),
+            Action = action,
+            Detail = detail
+        });
+    }
 
     [HttpGet("dashboard")]
     public async Task<IActionResult> Dashboard(CancellationToken ct)
@@ -124,14 +148,21 @@ public class BusinessController : ControllerBase
             cfg.IsBotEnabled,
             cfg.MorningSummaryHour,
             cfg.ReminderMinutesBefore,
+            HasCustomGeminiKey = !string.IsNullOrWhiteSpace(cfg.GeminiApiKeyEncrypted),
+            cfg.GeminiKeyHint,
+            cfg.GeminiModel,
             tenant.Name,
             tenant.Slug,
             BusinessType = tenant.BusinessType.ToString(),
             tenant.Phone,
+            tenant.WhatsAppAutomationPhone,
             tenant.OwnerWhatsAppJid,
             tenant.Address,
             tenant.TimeZoneId,
-            tenant.EvolutionInstanceName
+            tenant.EvolutionInstanceName,
+            tenant.DataRetentionDays,
+            tenant.PrivacyNotice,
+            WebhookProtected = !string.IsNullOrWhiteSpace(tenant.WebhookSecret)
         });
     }
 
@@ -154,12 +185,30 @@ public class BusinessController : ControllerBase
         cfg.ReminderMinutesBefore = Math.Clamp(dto.ReminderMinutesBefore, 15, 1440);
         cfg.UpdatedAtUtc = DateTime.UtcNow;
 
+        if (dto.ClearGeminiApiKey)
+        {
+            cfg.GeminiApiKeyEncrypted = string.Empty;
+            cfg.GeminiKeyHint = string.Empty;
+            AddAudit(tid, "GEMINI_KEY_CLEARED", "Se eliminó la API Key propia de Gemini.");
+        }
+        else if (!string.IsNullOrWhiteSpace(dto.GeminiApiKey))
+        {
+            cfg.GeminiApiKeyEncrypted = _protector.Encrypt(dto.GeminiApiKey);
+            cfg.GeminiKeyHint = SecretProtector.MaskKey(dto.GeminiApiKey);
+            AddAudit(tid, "GEMINI_KEY_UPDATED", $"API Key propia actualizada ({cfg.GeminiKeyHint}).");
+        }
+
+        if (dto.GeminiModel != null) cfg.GeminiModel = dto.GeminiModel.Trim();
         if (dto.Phone != null) tenant.Phone = dto.Phone.Trim();
+        if (dto.WhatsAppAutomationPhone != null) tenant.WhatsAppAutomationPhone = dto.WhatsAppAutomationPhone.Trim();
         if (dto.OwnerWhatsAppJid != null) tenant.OwnerWhatsAppJid = dto.OwnerWhatsAppJid.Trim();
         if (dto.Address != null) tenant.Address = dto.Address.Trim();
+        if (dto.DataRetentionDays.HasValue) tenant.DataRetentionDays = Math.Clamp(dto.DataRetentionDays.Value, 7, 3650);
+        if (dto.PrivacyNotice != null) tenant.PrivacyNotice = dto.PrivacyNotice.Trim();
 
+        AddAudit(tid, "CONFIG_UPDATED", $"Actualización de configuración IA/Privacidad (Bot activo: {cfg.IsBotEnabled}).");
         await _db.SaveChangesAsync(ct);
-        return Ok(new { ok = true });
+        return Ok(new { ok = true, hasCustomGeminiKey = !string.IsNullOrWhiteSpace(cfg.GeminiApiKeyEncrypted), geminiKeyHint = cfg.GeminiKeyHint });
     }
 
     // --- CATÁLOGO ---
@@ -264,6 +313,31 @@ public class BusinessController : ControllerBase
         if (dto.BotPaused.HasValue) c.BotPaused = dto.BotPaused.Value;
         await _db.SaveChangesAsync(ct);
         return Ok(c);
+    }
+
+    [HttpDelete("contacts/{id:guid}")]
+    public async Task<IActionResult> DeleteContactPrivacy(Guid id, CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var c = await _db.Contacts.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (c is null) return NotFound();
+        var label = $"{c.Name} ({c.Phone})";
+        _db.Contacts.Remove(c);
+        AddAudit(tid, "CONTACT_ERASED", $"Derecho al olvido: borrado contacto, mensajes y citas de {label}.");
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { ok = true });
+    }
+
+    [HttpGet("security/audit")]
+    public async Task<IActionResult> GetAuditLogs(CancellationToken ct)
+    {
+        RequireTenantId();
+        var logs = await _db.AuditLogs
+            .OrderByDescending(a => a.CreatedAtUtc)
+            .Take(40)
+            .Select(a => new { a.Id, a.Action, a.Detail, a.CreatedAtUtc })
+            .ToListAsync(ct);
+        return Ok(logs);
     }
 
     [HttpGet("contacts/{id:guid}/messages")]
@@ -457,10 +531,18 @@ public class BusinessController : ControllerBase
         var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == tid, ct);
         if (tenant is null) return NotFound();
 
+        if (string.IsNullOrWhiteSpace(tenant.WebhookSecret))
+        {
+            tenant.WebhookSecret = SecretProtector.GenerateWebhookSecret();
+            await _db.SaveChangesAsync(ct);
+        }
+
         var publicUrl = (_config["PublicBaseUrl"] ?? $"{Request.Scheme}://{Request.Host}").TrimEnd('/');
-        var webhookUrl = $"{publicUrl}/api/webhooks/evolution/{tenant.Slug}";
+        var webhookUrl = $"{publicUrl}/api/webhooks/evolution/{tenant.Slug}?secret={Uri.EscapeDataString(tenant.WebhookSecret)}";
         var res = await _evolution.CreateOrConnectInstanceAsync(tenant.EvolutionInstanceName, webhookUrl, ct);
-        return Ok(new { instance = tenant.EvolutionInstanceName, webhookUrl, res.Connected, res.State, res.QrBase64, res.RawError });
+        AddAudit(tid, "WHATSAPP_CONNECT", $"Solicitud QR/conexión para línea {tenant.WhatsAppAutomationPhone} ({tenant.EvolutionInstanceName}).");
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { instance = tenant.EvolutionInstanceName, automationPhone = tenant.WhatsAppAutomationPhone, webhookProtected = true, res.Connected, res.State, res.QrBase64, res.RawError });
     }
 
     [HttpGet("whatsapp/status")]

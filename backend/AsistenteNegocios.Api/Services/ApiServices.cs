@@ -154,6 +154,19 @@ public class ReminderBackgroundService : BackgroundService
                     }
                 }
             }
+
+            // 3. Privacidad: purga automática de mensajes antiguos según DataRetentionDays del negocio
+            if (tenant.DataRetentionDays > 0)
+            {
+                var cutoff = nowUtc.AddDays(-tenant.DataRetentionDays);
+                var oldMsgs = await db.Messages
+                    .IgnoreQueryFilters()
+                    .Where(m => m.TenantId == tenant.Id && m.CreatedAtUtc < cutoff)
+                    .Take(200)
+                    .ToListAsync(ct);
+                if (oldMsgs.Count > 0)
+                    db.Messages.RemoveRange(oldMsgs);
+            }
         }
 
         await db.SaveChangesAsync(ct);

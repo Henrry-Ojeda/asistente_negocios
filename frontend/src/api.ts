@@ -91,14 +91,28 @@ export interface AiConfigData {
   isBotEnabled: boolean;
   morningSummaryHour: string;
   reminderMinutesBefore: number;
+  hasCustomGeminiKey: boolean;
+  geminiKeyHint: string;
+  geminiModel: string;
   name: string;
   slug: string;
   businessType: string;
   phone: string;
+  whatsAppAutomationPhone: string;
   ownerWhatsAppJid: string;
   address: string;
   timeZoneId: string;
   evolutionInstanceName: string;
+  dataRetentionDays: number;
+  privacyNotice: string;
+  webhookProtected: boolean;
+}
+
+export interface AuditLogItem {
+  id: string;
+  action: string;
+  detail: string;
+  createdAtUtc: string;
 }
 
 export async function apiFetch<T = unknown>(

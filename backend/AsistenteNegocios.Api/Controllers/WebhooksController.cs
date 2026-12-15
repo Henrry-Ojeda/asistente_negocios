@@ -1,15 +1,19 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using AsistenteNegocios.Api.Hubs;
 using AsistenteNegocios.Core.Entities;
 using AsistenteNegocios.Infrastructure.Persistence;
 using AsistenteNegocios.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace AsistenteNegocios.Api.Controllers;
 
 [ApiController]
+[EnableRateLimiting("webhook")]
 [Route("api/webhooks/evolution")]
 public class WebhooksController : ControllerBase
 {
@@ -47,6 +51,22 @@ public class WebhooksController : ControllerBase
 
         if (tenant is null || tenant.AiConfig is null)
             return NotFound(new { message = $"Tenant '{tenantSlug}' no encontrado." });
+
+        // Verificación criptográfica del secreto de webhook por empresa
+        if (!string.IsNullOrWhiteSpace(tenant.WebhookSecret))
+        {
+            var provided = Request.Query["secret"].FirstOrDefault()
+                ?? Request.Headers["x-webhook-secret"].FirstOrDefault()
+                ?? "";
+            var expectedBytes = Encoding.UTF8.GetBytes(tenant.WebhookSecret);
+            var providedBytes = Encoding.UTF8.GetBytes(provided);
+            if (expectedBytes.Length != providedBytes.Length
+                || !CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
+            {
+                _logger.LogWarning("Webhook rechazado por secreto inválido para tenant {Slug}", tenantSlug);
+                return Unauthorized(new { message = "Webhook secret inválido." });
+            }
+        }
 
         if (!payload.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object)
             return Ok(new { ignored = "no_data" });

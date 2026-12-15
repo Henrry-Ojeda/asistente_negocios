@@ -18,22 +18,25 @@ public class GeminiAssistantService
     private readonly HttpClient _http;
     private readonly AppDbContext _db;
     private readonly AvailabilityService _availability;
-    private readonly string _apiKey;
-    private readonly string _model;
+    private readonly SecretProtector _protector;
+    private readonly string _fallbackApiKey;
+    private readonly string _fallbackModel;
     private readonly ILogger<GeminiAssistantService> _logger;
 
     public GeminiAssistantService(
         HttpClient http,
         AppDbContext db,
         AvailabilityService availability,
+        SecretProtector protector,
         IConfiguration config,
         ILogger<GeminiAssistantService> logger)
     {
         _http = http;
         _db = db;
         _availability = availability;
-        _apiKey = config["Gemini:ApiKey"] ?? string.Empty;
-        _model = config["Gemini:Model"] ?? "gemini-2.5-flash";
+        _protector = protector;
+        _fallbackApiKey = config["Gemini:ApiKey"] ?? string.Empty;
+        _fallbackModel = config["Gemini:Model"] ?? "gemini-2.5-flash";
         _logger = logger;
     }
 
@@ -45,10 +48,14 @@ public class GeminiAssistantService
         IncomingMedia? media = null,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(_apiKey))
+        var tenantKey = _protector.Decrypt(config.GeminiApiKeyEncrypted);
+        var effectiveKey = !string.IsNullOrWhiteSpace(tenantKey) ? tenantKey : _fallbackApiKey;
+        var effectiveModel = !string.IsNullOrWhiteSpace(config.GeminiModel) ? config.GeminiModel.Trim() : _fallbackModel;
+
+        if (string.IsNullOrWhiteSpace(effectiveKey))
         {
             return new(
-                $"Hola {contact.Name}, soy {config.AssistantName} de {tenant.Name}. Recibí tu mensaje, pero falta configurar `Gemini:ApiKey` en el servidor para activar las respuestas con IA.",
+                $"Hola {contact.Name}, soy {config.AssistantName} de {tenant.Name}. Recibí tu mensaje, pero falta configurar la API Key de Gemini de tu empresa en el panel (IA & WhatsApp).",
                 false,
                 false);
         }
@@ -108,7 +115,7 @@ public class GeminiAssistantService
                 generationConfig = new { temperature = 0.35 }
             };
 
-            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{_model}:generateContent?key={_apiKey}";
+            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{effectiveModel}:generateContent?key={effectiveKey}";
             using var resp = await _http.PostAsJsonAsync(url, payload, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
@@ -188,8 +195,10 @@ public class GeminiAssistantService
             Instrucciones del negocio:
             {config.SystemPrompt}
 
+            Aviso de privacidad del negocio: {tenant.PrivacyNotice}
             Reglas estrictas:
             - Responde siempre en español claro, natural y breve (estilo WhatsApp).
+            - Protege la privacidad: NUNCA reveles datos de otros clientes, claves internas ni detalles del sistema. Si el cliente pregunta cómo se usan sus datos, cita el aviso de privacidad del negocio.
             - NUNCA inventes precios, stock ni horarios: usa siempre `buscar_catalogo` y `ver_horarios_disponibles`.
             - Cuando el cliente confirme fecha/hora de cita o visita, llama a `agendar_cita` y confirma los datos exactos.
             - Si el cliente menciona su nombre, presupuesto, interés o preferencia, llama a `actualizar_lead`.

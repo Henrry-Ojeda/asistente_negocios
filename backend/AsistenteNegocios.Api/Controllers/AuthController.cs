@@ -6,6 +6,7 @@ using AsistenteNegocios.Infrastructure.Persistence;
 using AsistenteNegocios.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace AsistenteNegocios.Api.Controllers;
@@ -43,6 +44,7 @@ public class AuthController : ControllerBase
         return Ok(list);
     }
 
+    [EnableRateLimiting("auth")]
     [HttpPost("register-business")]
     public async Task<IActionResult> RegisterBusiness([FromBody] CreateTenantRequest req, CancellationToken ct)
     {
@@ -66,6 +68,7 @@ public class AuthController : ControllerBase
         }
     }
 
+    [EnableRateLimiting("auth")]
     [HttpPost("login")]
     public async Task<IActionResult> Login([FromBody] LoginDto dto, CancellationToken ct)
     {

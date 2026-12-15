@@ -9,6 +9,7 @@ services:
       - TZ=America/Caracas
       - ConnectionStrings__DefaultConnection=${SQL_CONNECTION_STRING}
       - Jwt__Key=${JWT_SECRET_KEY}
+      - Security__EncryptionKey=${ENCRYPTION_MASTER_KEY}
       - SuperAdmin__Email=${SUPERADMIN_EMAIL:-admin@asistentenegocios.com}
       - SuperAdmin__Password=${SUPERADMIN_PASSWORD:-Admin2026!}
       - PublicBaseUrl=${PUBLIC_BASE_URL}
