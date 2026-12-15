@@ -7,6 +7,7 @@ import {
   LogOut,
   MessageSquare,
   Package,
+  Palette,
   QrCode,
   Send,
   Settings,
@@ -30,6 +31,26 @@ import {
 } from './api';
 
 type TabKey = 'dashboard' | 'inbox' | 'catalog' | 'appointments' | 'config';
+
+const PALETTE_PRESETS = [
+  { name: '💈 Barbería Dorada', primary: '#d97706', bg: '#14110f', surface: '#1f1a17', accent: '#f59e0b' },
+  { name: '💅 Salón Rosa', primary: '#ec4899', bg: '#1a0f18', surface: '#261624', accent: '#f472b6' },
+  { name: '👕 Moda Violeta', primary: '#8b5cf6', bg: '#110e1c', surface: '#1c172e', accent: '#a78bfa' },
+  { name: '🏠 Inmobiliaria Esmeralda', primary: '#10b981', bg: '#091714', surface: '#102520', accent: '#34d399' },
+  { name: '🏥 Clínica Cian', primary: '#06b6d4', bg: '#08161d', surface: '#0f242e', accent: '#22d3ee' },
+  { name: '🚀 Azul Tech', primary: '#4f8cff', bg: '#0b1020', surface: '#131b31', accent: '#22c55e' },
+];
+
+function applyPalette(primary?: string, bg?: string, surface?: string, accent?: string) {
+  const root = document.documentElement.style;
+  if (primary) {
+    root.setProperty('--primary', primary);
+    root.setProperty('--primary-hover', primary);
+  }
+  if (bg) root.setProperty('--bg', bg);
+  if (surface) root.setProperty('--surface', surface);
+  if (accent) root.setProperty('--success', accent);
+}
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('an_token'));
@@ -98,6 +119,14 @@ export function App() {
       setToken(null);
     }
   }, []);
+
+  useEffect(() => {
+    if (aiConfig) {
+      applyPalette(aiConfig.primaryColor, aiConfig.backgroundColor, aiConfig.surfaceColor, aiConfig.accentColor);
+    } else if (tenant) {
+      applyPalette(tenant.primaryColor, tenant.backgroundColor, tenant.surfaceColor, tenant.accentColor);
+    }
+  }, [aiConfig, tenant]);
 
   useEffect(() => {
     if (token) loadAll(token);
@@ -270,6 +299,11 @@ export function App() {
         geminiModel: aiConfig.geminiModel,
         dataRetentionDays: aiConfig.dataRetentionDays,
         privacyNotice: aiConfig.privacyNotice,
+        primaryColor: aiConfig.primaryColor,
+        backgroundColor: aiConfig.backgroundColor,
+        surfaceColor: aiConfig.surfaceColor,
+        accentColor: aiConfig.accentColor,
+        logoUrl: aiConfig.logoUrl,
       }),
     }, token);
     setNewGeminiKey('');
@@ -628,6 +662,45 @@ export function App() {
               <div className="field">
                 <label>Horarios de atención (JSON por día)</label>
                 <input value={aiConfig.businessHoursJson} onChange={(e) => setAiConfig({ ...aiConfig, businessHoursJson: e.target.value })} />
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border)', marginTop: 14, paddingTop: 14 }}>
+                <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><Palette size={18} /> Paleta de Colores y Marca de la Empresa</h3>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                  {PALETTE_PRESETS.map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      className="btn secondary sm"
+                      onClick={() => setAiConfig({ ...aiConfig, primaryColor: p.primary, backgroundColor: p.bg, surfaceColor: p.surface, accentColor: p.accent })}
+                    >
+                      <span style={{ width: 10, height: 10, borderRadius: '50%', background: p.primary, display: 'inline-block' }} />
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
+                  <div className="field">
+                    <label>Color Primario</label>
+                    <input type="color" value={aiConfig.primaryColor || '#4f8cff'} onChange={(e) => setAiConfig({ ...aiConfig, primaryColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                  </div>
+                  <div className="field">
+                    <label>Fondo Principal</label>
+                    <input type="color" value={aiConfig.backgroundColor || '#0b1020'} onChange={(e) => setAiConfig({ ...aiConfig, backgroundColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                  </div>
+                  <div className="field">
+                    <label>Tarjetas / Paneles</label>
+                    <input type="color" value={aiConfig.surfaceColor || '#131b31'} onChange={(e) => setAiConfig({ ...aiConfig, surfaceColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                  </div>
+                  <div className="field">
+                    <label>Color de Acento</label>
+                    <input type="color" value={aiConfig.accentColor || '#22c55e'} onChange={(e) => setAiConfig({ ...aiConfig, accentColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>URL del Logo de la empresa (opcional)</label>
+                  <input value={aiConfig.logoUrl || ''} onChange={(e) => setAiConfig({ ...aiConfig, logoUrl: e.target.value })} placeholder="https://..." />
+                </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>

@@ -12,6 +12,11 @@ export interface TenantInfo {
   slug: string;
   businessType: string;
   evolutionInstanceName: string;
+  primaryColor?: string;
+  backgroundColor?: string;
+  surfaceColor?: string;
+  accentColor?: string;
+  logoUrl?: string;
 }
 
 export interface TemplateOption {
@@ -105,6 +110,11 @@ export interface AiConfigData {
   evolutionInstanceName: string;
   dataRetentionDays: number;
   privacyNotice: string;
+  primaryColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  accentColor: string;
+  logoUrl: string;
   webhookProtected: boolean;
 }
 

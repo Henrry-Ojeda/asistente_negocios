@@ -49,6 +49,11 @@ public class Tenant
     public string WebhookSecret { get; set; } = string.Empty;
     public int DataRetentionDays { get; set; } = 90;
     public string PrivacyNotice { get; set; } = "Tus datos se usan únicamente para atender tu consulta y gestionar tus citas con este negocio.";
+    public string PrimaryColor { get; set; } = "#4f8cff";
+    public string BackgroundColor { get; set; } = "#0b1020";
+    public string SurfaceColor { get; set; } = "#131b31";
+    public string AccentColor { get; set; } = "#22c55e";
+    public string LogoUrl { get; set; } = string.Empty;
     public string Plan { get; set; } = "Pro";
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;

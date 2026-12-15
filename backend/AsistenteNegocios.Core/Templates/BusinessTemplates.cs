@@ -10,7 +10,11 @@ public record BusinessTemplateDefinition(
     string DefaultTone,
     string SystemPrompt,
     string DefaultBusinessHoursJson,
-    List<CatalogItemSeed> SampleCatalog
+    List<CatalogItemSeed> SampleCatalog,
+    string PrimaryColor = "#4f8cff",
+    string BackgroundColor = "#0b1020",
+    string SurfaceColor = "#131b31",
+    string AccentColor = "#22c55e"
 );
 
 public record CatalogItemSeed(
@@ -44,7 +48,11 @@ public static class BusinessTemplates
                     new("Corte Clásico / Fade", "Cortes", "Corte con máquina y tijera, incluye lavado rápido.", 12m, 30, null, """{"profesional":"Cualquier barbero"}"""),
                     new("Corte + Barba Premium", "Combos", "Corte personalizado, perfilado de barba con toalla caliente.", 18m, 45, null, """{"profesional":"Barbero Senior"}"""),
                     new("Perfilado de Barba", "Barba", "Alineado con navaja y bálsamo hidratante.", 8m, 20, null, """{"profesional":"Cualquier barbero"}""")
-                }
+                },
+                PrimaryColor: "#d97706",
+                BackgroundColor: "#14110f",
+                SurfaceColor: "#1f1a17",
+                AccentColor: "#f59e0b"
             ),
             [BusinessType.BeautySalon] = new(
                 BusinessType.BeautySalon,
@@ -59,7 +67,11 @@ public static class BusinessTemplates
                     new("Manicure Semipermanente", "Uñas", "Limpieza profunda, esmaltado semipermanente y aceite de cutícula.", 15m, 45, null, """{"area":"Uñas"}"""),
                     new("Lavado + Secado + Planchado", "Cabello", "Tratamiento hidratante y estilizado profesional.", 20m, 60, null, """{"area":"Estilismo"}"""),
                     new("Balayage / Mechas", "Color", "Diagnóstico capilar, decoloración cuidada y matizado.", 85m, 150, null, """{"area":"Colorimetría"}""")
-                }
+                },
+                PrimaryColor: "#ec4899",
+                BackgroundColor: "#1a0f18",
+                SurfaceColor: "#261624",
+                AccentColor: "#f472b6"
             ),
             [BusinessType.ClothingStore] = new(
                 BusinessType.ClothingStore,
@@ -74,7 +86,11 @@ public static class BusinessTemplates
                     new("Franela Oversize Algodón", "Camisetas", "Algodón peruano 240g, corte moderno.", 22m, null, 18, """{"tallas":["S","M","L","XL"],"colores":["Negro","Blanco","Beige"]}"""),
                     new("Jean Slim Fit Premium", "Pantalones", "Denim elástico de alta durabilidad.", 38m, null, 10, """{"tallas":["30","32","34","36"],"colores":["Azul Oscuro","Negro"]}"""),
                     new("Vestido Midi Casual", "Damas", "Tela fresca ideal para día o noche.", 34m, null, 7, """{"tallas":["S","M","L"],"colores":["Verde Oliva","Terracota"]}""")
-                }
+                },
+                PrimaryColor: "#8b5cf6",
+                BackgroundColor: "#110e1c",
+                SurfaceColor: "#1c172e",
+                AccentColor: "#a78bfa"
             ),
             [BusinessType.RealEstate] = new(
                 BusinessType.RealEstate,
@@ -89,7 +105,11 @@ public static class BusinessTemplates
                     new("Apartamento 3 Hab. Zona Norte", "Venta", "110 m², 2 baños, 2 puestos de estacionamiento, planta eléctrica.", 85000m, 60, 1, """{"operacion":"Venta","habitaciones":3,"zona":"Zona Norte"}"""),
                     new("Townhouse Moderno Conjunto Cerrado", "Venta", "165 m², vigilancia 24/7, patio privado.", 125000m, 60, 1, """{"operacion":"Venta","habitaciones":4,"zona":"Norte"}"""),
                     new("Oficina Ejecutiva Amoblada", "Alquiler", "55 m², aire central, internet fibra incluido.", 650m, 45, 1, """{"operacion":"Alquiler","zona":"Centro Empresarial"}""")
-                }
+                },
+                PrimaryColor: "#10b981",
+                BackgroundColor: "#091714",
+                SurfaceColor: "#102520",
+                AccentColor: "#34d399"
             ),
             [BusinessType.Clinic] = new(
                 BusinessType.Clinic,
@@ -103,7 +123,11 @@ public static class BusinessTemplates
                 {
                     new("Consulta Medicina General", "Consultas", "Evaluación integral y plan preventivo.", 30m, 30, null, """{"especialidad":"Medicina General"}"""),
                     new("Limpieza Dental + Diagnóstico", "Odontología", "Profilaxis con ultrasonido y revisión completa.", 35m, 45, null, """{"especialidad":"Odontología"}""")
-                }
+                },
+                PrimaryColor: "#06b6d4",
+                BackgroundColor: "#08161d",
+                SurfaceColor: "#0f242e",
+                AccentColor: "#22d3ee"
             ),
             [BusinessType.Custom] = new(
                 BusinessType.Custom,

@@ -39,6 +39,10 @@ public class AuthController : ControllerBase
             t.Icon,
             t.DefaultAssistantName,
             t.DefaultTone,
+            t.PrimaryColor,
+            t.BackgroundColor,
+            t.SurfaceColor,
+            t.AccentColor,
             sampleCount = t.SampleCatalog.Count
         });
         return Ok(list);
@@ -59,7 +63,19 @@ public class AuthController : ControllerBase
             {
                 token,
                 user = new { user.Id, user.FullName, user.Email, Role = user.Role.ToString(), user.TenantId },
-                tenant = new { tenant.Id, tenant.Name, tenant.Slug, BusinessType = tenant.BusinessType.ToString(), tenant.EvolutionInstanceName }
+                tenant = new
+                {
+                    tenant.Id,
+                    tenant.Name,
+                    tenant.Slug,
+                    BusinessType = tenant.BusinessType.ToString(),
+                    tenant.EvolutionInstanceName,
+                    tenant.PrimaryColor,
+                    tenant.BackgroundColor,
+                    tenant.SurfaceColor,
+                    tenant.AccentColor,
+                    tenant.LogoUrl
+                }
             });
         }
         catch (InvalidOperationException ex)
@@ -88,7 +104,12 @@ public class AuthController : ControllerBase
                 user.Tenant.Name,
                 user.Tenant.Slug,
                 BusinessType = user.Tenant.BusinessType.ToString(),
-                user.Tenant.EvolutionInstanceName
+                user.Tenant.EvolutionInstanceName,
+                user.Tenant.PrimaryColor,
+                user.Tenant.BackgroundColor,
+                user.Tenant.SurfaceColor,
+                user.Tenant.AccentColor,
+                user.Tenant.LogoUrl
             }
         });
     }
@@ -116,7 +137,12 @@ public class AuthController : ControllerBase
                 user.Tenant.OwnerWhatsAppJid,
                 user.Tenant.Address,
                 user.Tenant.TimeZoneId,
-                user.Tenant.EvolutionInstanceName
+                user.Tenant.EvolutionInstanceName,
+                user.Tenant.PrimaryColor,
+                user.Tenant.BackgroundColor,
+                user.Tenant.SurfaceColor,
+                user.Tenant.AccentColor,
+                user.Tenant.LogoUrl
             }
         });
     }

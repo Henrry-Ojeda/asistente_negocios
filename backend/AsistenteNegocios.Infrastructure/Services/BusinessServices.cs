@@ -65,6 +65,10 @@ public class TenantProvisioningService
             TimeZoneId = string.IsNullOrWhiteSpace(req.TimeZoneId) ? "America/Caracas" : req.TimeZoneId.Trim(),
             EvolutionInstanceName = $"asistente_{slug.Replace("-", "_")}",
             WebhookSecret = SecretProtector.GenerateWebhookSecret(),
+            PrimaryColor = tpl.PrimaryColor,
+            BackgroundColor = tpl.BackgroundColor,
+            SurfaceColor = tpl.SurfaceColor,
+            AccentColor = tpl.AccentColor,
             IsActive = true
         };
 

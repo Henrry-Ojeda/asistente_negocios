@@ -30,7 +30,12 @@ public record UpdateAiConfigDto(
     bool ClearGeminiApiKey,
     string? GeminiModel,
     int? DataRetentionDays,
-    string? PrivacyNotice
+    string? PrivacyNotice,
+    string? PrimaryColor,
+    string? BackgroundColor,
+    string? SurfaceColor,
+    string? AccentColor,
+    string? LogoUrl
 );
 
 public record CatalogItemDto(
@@ -162,6 +167,11 @@ public class BusinessController : ControllerBase
             tenant.EvolutionInstanceName,
             tenant.DataRetentionDays,
             tenant.PrivacyNotice,
+            tenant.PrimaryColor,
+            tenant.BackgroundColor,
+            tenant.SurfaceColor,
+            tenant.AccentColor,
+            tenant.LogoUrl,
             WebhookProtected = !string.IsNullOrWhiteSpace(tenant.WebhookSecret)
         });
     }
@@ -205,6 +215,11 @@ public class BusinessController : ControllerBase
         if (dto.Address != null) tenant.Address = dto.Address.Trim();
         if (dto.DataRetentionDays.HasValue) tenant.DataRetentionDays = Math.Clamp(dto.DataRetentionDays.Value, 7, 3650);
         if (dto.PrivacyNotice != null) tenant.PrivacyNotice = dto.PrivacyNotice.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.PrimaryColor)) tenant.PrimaryColor = dto.PrimaryColor.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.BackgroundColor)) tenant.BackgroundColor = dto.BackgroundColor.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.SurfaceColor)) tenant.SurfaceColor = dto.SurfaceColor.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.AccentColor)) tenant.AccentColor = dto.AccentColor.Trim();
+        if (dto.LogoUrl != null) tenant.LogoUrl = dto.LogoUrl.Trim();
 
         AddAudit(tid, "CONFIG_UPDATED", $"Actualización de configuración IA/Privacidad (Bot activo: {cfg.IsBotEnabled}).");
         await _db.SaveChangesAsync(ct);
