@@ -115,7 +115,7 @@ public class AppDbContext : DbContext
             e.HasOne(x => x.CatalogItem)
                 .WithMany()
                 .HasForeignKey(x => x.CatalogItemId)
-                .OnDelete(DeleteBehavior.SetNull);
+                .OnDelete(DeleteBehavior.NoAction);
             e.HasQueryFilter(x => _tenantContext.IsSuperAdmin || (_tenantContext.TenantId.HasValue && x.TenantId == _tenantContext.TenantId.Value));
         });
 
