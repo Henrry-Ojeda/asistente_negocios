@@ -1,0 +1,498 @@
+using System.Globalization;
+using AsistenteNegocios.Api.Hubs;
+using AsistenteNegocios.Core.Entities;
+using AsistenteNegocios.Core.Interfaces;
+using AsistenteNegocios.Infrastructure.Persistence;
+using AsistenteNegocios.Infrastructure.Services;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+
+namespace AsistenteNegocios.Api.Controllers;
+
+public record UpdateAiConfigDto(
+    string AssistantName,
+    string Tone,
+    string SystemPrompt,
+    string BusinessHoursJson,
+    string OutOfHoursMessage,
+    string FaqsJson,
+    bool IsBotEnabled,
+    string MorningSummaryHour,
+    int ReminderMinutesBefore,
+    string? Phone,
+    string? OwnerWhatsAppJid,
+    string? Address
+);
+
+public record CatalogItemDto(
+    string Name,
+    string Category,
+    string Description,
+    decimal Price,
+    string Currency = "USD",
+    int? DurationMinutes = null,
+    int? Stock = null,
+    string ImageUrl = "",
+    string AttributesJson = "{}",
+    bool IsActive = true
+);
+
+public record UpdateContactDto(string? Name, string? Stage, string? Notes, string? Tags, bool? BotPaused);
+public record SendHumanMessageDto(string Text);
+public record SimulateChatDto(string Message, string? ContactName);
+public record CreateAppointmentDto(Guid ContactId, Guid? CatalogItemId, string Title, string StaffName, DateTime StartUtc, int DurationMinutes = 30, string Notes = "");
+public record UpdateAppointmentStatusDto(AppointmentStatus Status);
+
+[ApiController]
+[Authorize]
+[Route("api")]
+public class BusinessController : ControllerBase
+{
+    private readonly AppDbContext _db;
+    private readonly ITenantContext _tenantCtx;
+    private readonly AvailabilityService _availability;
+    private readonly EvolutionApiClient _evolution;
+    private readonly GeminiAssistantService _ai;
+    private readonly IHubContext<InboxHub> _hub;
+    private readonly IConfiguration _config;
+
+    public BusinessController(
+        AppDbContext db,
+        ITenantContext tenantCtx,
+        AvailabilityService availability,
+        EvolutionApiClient evolution,
+        GeminiAssistantService ai,
+        IHubContext<InboxHub> hub,
+        IConfiguration config)
+    {
+        _db = db;
+        _tenantCtx = tenantCtx;
+        _availability = availability;
+        _evolution = evolution;
+        _ai = ai;
+        _hub = hub;
+        _config = config;
+    }
+
+    private Guid RequireTenantId() =>
+        _tenantCtx.TenantId ?? throw new UnauthorizedAccessException("Selecciona un negocio activo.");
+
+    [HttpGet("dashboard")]
+    public async Task<IActionResult> Dashboard(CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var todayUtc = DateTime.UtcNow.Date;
+        var totalContacts = await _db.Contacts.CountAsync(ct);
+        var activeCatalog = await _db.CatalogItems.CountAsync(c => c.IsActive, ct);
+        var todayMessages = await _db.Messages.CountAsync(m => m.CreatedAtUtc >= todayUtc, ct);
+        var aiMessages = await _db.Messages.CountAsync(m => m.Sender == MessageSender.Ai && m.CreatedAtUtc >= todayUtc, ct);
+        var upcomingAppts = await _db.Appointments
+            .CountAsync(a => a.Status != AppointmentStatus.Cancelada && a.StartUtc >= DateTime.UtcNow, ct);
+        var pausedChats = await _db.Contacts.CountAsync(c => c.BotPaused, ct);
+
+        return Ok(new
+        {
+            tenantId = tid,
+            totalContacts,
+            activeCatalog,
+            todayMessages,
+            aiMessages,
+            upcomingAppts,
+            pausedChats
+        });
+    }
+
+    [HttpGet("ai-config")]
+    public async Task<IActionResult> GetAiConfig(CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == tid, ct);
+        var cfg = await _db.AiConfigs.FirstOrDefaultAsync(ct);
+        if (tenant is null || cfg is null) return NotFound();
+
+        return Ok(new
+        {
+            cfg.Id,
+            cfg.AssistantName,
+            cfg.Tone,
+            cfg.SystemPrompt,
+            cfg.BusinessHoursJson,
+            cfg.OutOfHoursMessage,
+            cfg.FaqsJson,
+            cfg.IsBotEnabled,
+            cfg.MorningSummaryHour,
+            cfg.ReminderMinutesBefore,
+            tenant.Name,
+            tenant.Slug,
+            BusinessType = tenant.BusinessType.ToString(),
+            tenant.Phone,
+            tenant.OwnerWhatsAppJid,
+            tenant.Address,
+            tenant.TimeZoneId,
+            tenant.EvolutionInstanceName
+        });
+    }
+
+    [HttpPut("ai-config")]
+    public async Task<IActionResult> UpdateAiConfig([FromBody] UpdateAiConfigDto dto, CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == tid, ct);
+        var cfg = await _db.AiConfigs.FirstOrDefaultAsync(ct);
+        if (tenant is null || cfg is null) return NotFound();
+
+        cfg.AssistantName = dto.AssistantName.Trim();
+        cfg.Tone = dto.Tone.Trim();
+        cfg.SystemPrompt = dto.SystemPrompt;
+        cfg.BusinessHoursJson = dto.BusinessHoursJson;
+        cfg.OutOfHoursMessage = dto.OutOfHoursMessage;
+        cfg.FaqsJson = dto.FaqsJson;
+        cfg.IsBotEnabled = dto.IsBotEnabled;
+        cfg.MorningSummaryHour = dto.MorningSummaryHour;
+        cfg.ReminderMinutesBefore = Math.Clamp(dto.ReminderMinutesBefore, 15, 1440);
+        cfg.UpdatedAtUtc = DateTime.UtcNow;
+
+        if (dto.Phone != null) tenant.Phone = dto.Phone.Trim();
+        if (dto.OwnerWhatsAppJid != null) tenant.OwnerWhatsAppJid = dto.OwnerWhatsAppJid.Trim();
+        if (dto.Address != null) tenant.Address = dto.Address.Trim();
+
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { ok = true });
+    }
+
+    // --- CATÁLOGO ---
+    [HttpGet("catalog")]
+    public async Task<IActionResult> ListCatalog(CancellationToken ct)
+    {
+        RequireTenantId();
+        var items = await _db.CatalogItems.OrderBy(i => i.Category).ThenBy(i => i.Name).ToListAsync(ct);
+        return Ok(items);
+    }
+
+    [HttpPost("catalog")]
+    public async Task<IActionResult> CreateCatalogItem([FromBody] CatalogItemDto dto, CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var item = new CatalogItem
+        {
+            TenantId = tid,
+            Name = dto.Name.Trim(),
+            Category = string.IsNullOrWhiteSpace(dto.Category) ? "General" : dto.Category.Trim(),
+            Description = dto.Description ?? "",
+            Price = dto.Price,
+            Currency = string.IsNullOrWhiteSpace(dto.Currency) ? "USD" : dto.Currency.Trim(),
+            DurationMinutes = dto.DurationMinutes,
+            Stock = dto.Stock,
+            ImageUrl = dto.ImageUrl ?? "",
+            AttributesJson = string.IsNullOrWhiteSpace(dto.AttributesJson) ? "{}" : dto.AttributesJson,
+            IsActive = dto.IsActive
+        };
+        _db.CatalogItems.Add(item);
+        await _db.SaveChangesAsync(ct);
+        return Ok(item);
+    }
+
+    [HttpPut("catalog/{id:guid}")]
+    public async Task<IActionResult> UpdateCatalogItem(Guid id, [FromBody] CatalogItemDto dto, CancellationToken ct)
+    {
+        RequireTenantId();
+        var item = await _db.CatalogItems.FirstOrDefaultAsync(i => i.Id == id, ct);
+        if (item is null) return NotFound();
+
+        item.Name = dto.Name.Trim();
+        item.Category = dto.Category.Trim();
+        item.Description = dto.Description ?? "";
+        item.Price = dto.Price;
+        item.Currency = dto.Currency;
+        item.DurationMinutes = dto.DurationMinutes;
+        item.Stock = dto.Stock;
+        item.ImageUrl = dto.ImageUrl ?? "";
+        item.AttributesJson = string.IsNullOrWhiteSpace(dto.AttributesJson) ? "{}" : dto.AttributesJson;
+        item.IsActive = dto.IsActive;
+        await _db.SaveChangesAsync(ct);
+        return Ok(item);
+    }
+
+    [HttpDelete("catalog/{id:guid}")]
+    public async Task<IActionResult> DeleteCatalogItem(Guid id, CancellationToken ct)
+    {
+        RequireTenantId();
+        var item = await _db.CatalogItems.FirstOrDefaultAsync(i => i.Id == id, ct);
+        if (item is null) return NotFound();
+        _db.CatalogItems.Remove(item);
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { ok = true });
+    }
+
+    // --- CONTACTOS / CRM / CHATS ---
+    [HttpGet("contacts")]
+    public async Task<IActionResult> ListContacts(CancellationToken ct)
+    {
+        RequireTenantId();
+        var contacts = await _db.Contacts
+            .OrderByDescending(c => c.LastInteractionUtc)
+            .Select(c => new
+            {
+                c.Id,
+                c.Name,
+                c.Phone,
+                c.WhatsAppJid,
+                c.Stage,
+                c.Notes,
+                c.Tags,
+                c.BotPaused,
+                c.LastInteractionUtc,
+                LastMessage = c.Messages.OrderByDescending(m => m.CreatedAtUtc).Select(m => m.Content).FirstOrDefault() ?? ""
+            })
+            .ToListAsync(ct);
+        return Ok(contacts);
+    }
+
+    [HttpPatch("contacts/{id:guid}")]
+    public async Task<IActionResult> UpdateContact(Guid id, [FromBody] UpdateContactDto dto, CancellationToken ct)
+    {
+        RequireTenantId();
+        var c = await _db.Contacts.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (c is null) return NotFound();
+
+        if (dto.Name != null) c.Name = dto.Name.Trim();
+        if (dto.Stage != null) c.Stage = dto.Stage.Trim();
+        if (dto.Notes != null) c.Notes = dto.Notes;
+        if (dto.Tags != null) c.Tags = dto.Tags;
+        if (dto.BotPaused.HasValue) c.BotPaused = dto.BotPaused.Value;
+        await _db.SaveChangesAsync(ct);
+        return Ok(c);
+    }
+
+    [HttpGet("contacts/{id:guid}/messages")]
+    public async Task<IActionResult> GetMessages(Guid id, CancellationToken ct)
+    {
+        RequireTenantId();
+        var msgs = await _db.Messages
+            .Where(m => m.ContactId == id)
+            .OrderBy(m => m.CreatedAtUtc)
+            .Take(100)
+            .Select(m => new { m.Id, m.ContactId, Sender = m.Sender.ToString(), m.Content, m.MediaType, m.CreatedAtUtc })
+            .ToListAsync(ct);
+        return Ok(msgs);
+    }
+
+    [HttpPost("contacts/{id:guid}/messages")]
+    public async Task<IActionResult> SendHumanMessage(Guid id, [FromBody] SendHumanMessageDto dto, CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        if (string.IsNullOrWhiteSpace(dto.Text)) return BadRequest(new { message = "Mensaje vacío." });
+
+        var contact = await _db.Contacts.FirstOrDefaultAsync(c => c.Id == id, ct);
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == tid, ct);
+        if (contact is null || tenant is null) return NotFound();
+
+        // Al responder un humano, pausamos el bot automáticamente (Takeover)
+        contact.BotPaused = true;
+        contact.LastInteractionUtc = DateTime.UtcNow;
+
+        var msg = new Message
+        {
+            TenantId = tid,
+            ContactId = contact.Id,
+            Sender = MessageSender.HumanAgent,
+            Content = dto.Text.Trim(),
+            MediaType = "text"
+        };
+        _db.Messages.Add(msg);
+        await _db.SaveChangesAsync(ct);
+
+        await _evolution.SendTextAsync(tenant.EvolutionInstanceName, contact.WhatsAppJid, msg.Content, ct);
+        await _hub.Clients.Group($"tenant:{tid}").SendAsync("NewMessage", new
+        {
+            msg.Id,
+            msg.ContactId,
+            Sender = msg.Sender.ToString(),
+            msg.Content,
+            msg.CreatedAtUtc
+        }, ct);
+
+        return Ok(new { msg.Id, Sender = msg.Sender.ToString(), msg.Content, msg.CreatedAtUtc, contact.BotPaused });
+    }
+
+    // --- SIMULADOR DE CHAT IA EN EL PANEL ---
+    [HttpPost("chat/simulate")]
+    public async Task<IActionResult> SimulateChat([FromBody] SimulateChatDto dto, CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        if (string.IsNullOrWhiteSpace(dto.Message)) return BadRequest(new { message = "Escribe un mensaje para probar." });
+
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == tid, ct);
+        var cfg = await _db.AiConfigs.FirstOrDefaultAsync(ct);
+        if (tenant is null || cfg is null) return NotFound();
+
+        const string simJid = "simulator@web.local";
+        var contact = await _db.Contacts.FirstOrDefaultAsync(c => c.WhatsAppJid == simJid, ct);
+        if (contact is null)
+        {
+            contact = new Contact
+            {
+                TenantId = tid,
+                WhatsAppJid = simJid,
+                Phone = "Simulador Web",
+                Name = string.IsNullOrWhiteSpace(dto.ContactName) ? "Cliente Prueba" : dto.ContactName.Trim(),
+                Stage = "Nuevo"
+            };
+            _db.Contacts.Add(contact);
+            await _db.SaveChangesAsync(ct);
+        }
+
+        var userMsg = new Message
+        {
+            TenantId = tid,
+            ContactId = contact.Id,
+            Sender = MessageSender.Customer,
+            Content = dto.Message.Trim()
+        };
+        _db.Messages.Add(userMsg);
+        contact.LastInteractionUtc = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+
+        var aiResult = await _ai.GenerateReplyAsync(tenant, cfg, contact, dto.Message.Trim(), null, ct);
+        var botMsg = new Message
+        {
+            TenantId = tid,
+            ContactId = contact.Id,
+            Sender = MessageSender.Ai,
+            Content = aiResult.ReplyText
+        };
+        _db.Messages.Add(botMsg);
+        await _db.SaveChangesAsync(ct);
+
+        return Ok(new
+        {
+            contactId = contact.Id,
+            reply = aiResult.ReplyText,
+            escalated = aiResult.EscalatedToHuman,
+            appointmentCreated = aiResult.AppointmentCreated
+        });
+    }
+
+    // --- CITAS Y DISPONIBILIDAD ---
+    [HttpGet("appointments")]
+    public async Task<IActionResult> ListAppointments(CancellationToken ct)
+    {
+        RequireTenantId();
+        var list = await _db.Appointments
+            .Include(a => a.Contact)
+            .OrderByDescending(a => a.StartUtc)
+            .Take(100)
+            .Select(a => new
+            {
+                a.Id,
+                a.ContactId,
+                ContactName = a.Contact != null ? a.Contact.Name : "Cliente",
+                ContactPhone = a.Contact != null ? a.Contact.Phone : "",
+                a.Title,
+                a.StaffName,
+                a.StartUtc,
+                a.EndUtc,
+                Status = a.Status.ToString(),
+                a.Notes,
+                a.ReminderSent
+            })
+            .ToListAsync(ct);
+        return Ok(list);
+    }
+
+    [HttpGet("appointments/slots")]
+    public async Task<IActionResult> GetSlots([FromQuery] string date, [FromQuery] int duration = 30, CancellationToken ct = default)
+    {
+        var tid = RequireTenantId();
+        if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+            return BadRequest(new { message = "Usa formato YYYY-MM-DD." });
+
+        var slots = await _availability.GetAvailableSlotsAsync(tid, d, duration, ct);
+        return Ok(slots);
+    }
+
+    [HttpPost("appointments")]
+    public async Task<IActionResult> CreateAppointment([FromBody] CreateAppointmentDto dto, CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var endUtc = dto.StartUtc.AddMinutes(Math.Clamp(dto.DurationMinutes, 15, 240));
+        if (!await _availability.IsSlotAvailableAsync(tid, dto.StartUtc, endUtc, ct))
+            return Conflict(new { message = "Ese horario ya está ocupado." });
+
+        var appt = new Appointment
+        {
+            TenantId = tid,
+            ContactId = dto.ContactId,
+            CatalogItemId = dto.CatalogItemId,
+            Title = dto.Title.Trim(),
+            StaffName = dto.StaffName ?? "",
+            StartUtc = dto.StartUtc,
+            EndUtc = endUtc,
+            Status = AppointmentStatus.Confirmada,
+            Notes = dto.Notes ?? ""
+        };
+        _db.Appointments.Add(appt);
+        await _db.SaveChangesAsync(ct);
+        return Ok(appt);
+    }
+
+    [HttpPatch("appointments/{id:guid}/status")]
+    public async Task<IActionResult> UpdateAppointmentStatus(Guid id, [FromBody] UpdateAppointmentStatusDto dto, CancellationToken ct)
+    {
+        RequireTenantId();
+        var appt = await _db.Appointments.FirstOrDefaultAsync(a => a.Id == id, ct);
+        if (appt is null) return NotFound();
+        appt.Status = dto.Status;
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { appt.Id, Status = appt.Status.ToString() });
+    }
+
+    // --- WHATSAPP EVOLUTION API ---
+    [HttpPost("whatsapp/connect")]
+    public async Task<IActionResult> ConnectWhatsApp(CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == tid, ct);
+        if (tenant is null) return NotFound();
+
+        var publicUrl = (_config["PublicBaseUrl"] ?? $"{Request.Scheme}://{Request.Host}").TrimEnd('/');
+        var webhookUrl = $"{publicUrl}/api/webhooks/evolution/{tenant.Slug}";
+        var res = await _evolution.CreateOrConnectInstanceAsync(tenant.EvolutionInstanceName, webhookUrl, ct);
+        return Ok(new { instance = tenant.EvolutionInstanceName, webhookUrl, res.Connected, res.State, res.QrBase64, res.RawError });
+    }
+
+    [HttpGet("whatsapp/status")]
+    public async Task<IActionResult> WhatsAppStatus(CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        var tenant = await _db.Tenants.FirstOrDefaultAsync(t => t.Id == tid, ct);
+        if (tenant is null) return NotFound();
+
+        var state = await _evolution.GetConnectionStateAsync(tenant.EvolutionInstanceName, ct);
+        return Ok(new { instance = tenant.EvolutionInstanceName, state, connected = state.Equals("open", StringComparison.OrdinalIgnoreCase) });
+    }
+
+    // --- SUPERADMIN: LISTAR TODOS LOS NEGOCIOS ---
+    [Authorize(Roles = "SuperAdmin")]
+    [HttpGet("admin/tenants")]
+    public async Task<IActionResult> ListAllTenants(CancellationToken ct)
+    {
+        var list = await _db.Tenants
+            .OrderByDescending(t => t.CreatedAtUtc)
+            .Select(t => new
+            {
+                t.Id,
+                t.Name,
+                t.Slug,
+                BusinessType = t.BusinessType.ToString(),
+                t.Plan,
+                t.IsActive,
+                t.EvolutionInstanceName,
+                t.CreatedAtUtc
+            })
+            .ToListAsync(ct);
+        return Ok(list);
+    }
+}

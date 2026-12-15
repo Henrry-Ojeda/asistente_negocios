@@ -1,0 +1,24 @@
+services:
+  asistente-negocios:
+    build: .
+    container_name: asistente_negocios_api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5080:8080"
+    environment:
+      - TZ=America/Caracas
+      - ConnectionStrings__DefaultConnection=${SQL_CONNECTION_STRING}
+      - Jwt__Key=${JWT_SECRET_KEY}
+      - SuperAdmin__Email=${SUPERADMIN_EMAIL:-admin@asistentenegocios.com}
+      - SuperAdmin__Password=${SUPERADMIN_PASSWORD:-Admin2026!}
+      - PublicBaseUrl=${PUBLIC_BASE_URL}
+      - EvolutionApi__BaseUrl=${EVOLUTION_API_URL:-http://evolution_api:8080}
+      - EvolutionApi__ApiKey=${EVOLUTION_API_KEY}
+      - Gemini__ApiKey=${GEMINI_API_KEY}
+      - Gemini__Model=${GEMINI_MODEL:-gemini-2.5-flash}
+    networks:
+      - jarvis_net
+
+networks:
+  jarvis_net:
+    external: true

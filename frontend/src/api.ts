@@ -1,0 +1,127 @@
+export interface AuthUser {
+  id: string;
+  fullName: string;
+  email: string;
+  role: string;
+  tenantId?: string | null;
+}
+
+export interface TenantInfo {
+  id: string;
+  name: string;
+  slug: string;
+  businessType: string;
+  evolutionInstanceName: string;
+}
+
+export interface TemplateOption {
+  type: string;
+  value: number;
+  label: string;
+  icon: string;
+  defaultAssistantName: string;
+  defaultTone: string;
+  sampleCount: number;
+}
+
+export interface DashboardStats {
+  totalContacts: number;
+  activeCatalog: number;
+  todayMessages: number;
+  aiMessages: number;
+  upcomingAppts: number;
+  pausedChats: number;
+}
+
+export interface CatalogItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  price: number;
+  currency: string;
+  durationMinutes?: number | null;
+  stock?: number | null;
+  attributesJson: string;
+  isActive: boolean;
+}
+
+export interface ContactItem {
+  id: string;
+  name: string;
+  phone: string;
+  whatsAppJid: string;
+  stage: string;
+  notes: string;
+  botPaused: boolean;
+  lastInteractionUtc: string;
+  lastMessage: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  contactId: string;
+  sender: 'Customer' | 'Ai' | 'HumanAgent' | string;
+  content: string;
+  mediaType?: string;
+  createdAtUtc: string;
+}
+
+export interface AppointmentItem {
+  id: string;
+  contactId: string;
+  contactName: string;
+  contactPhone: string;
+  title: string;
+  staffName: string;
+  startUtc: string;
+  endUtc: string;
+  status: string;
+  notes: string;
+  reminderSent: boolean;
+}
+
+export interface AiConfigData {
+  assistantName: string;
+  tone: string;
+  systemPrompt: string;
+  businessHoursJson: string;
+  outOfHoursMessage: string;
+  faqsJson: string;
+  isBotEnabled: boolean;
+  morningSummaryHour: string;
+  reminderMinutesBefore: number;
+  name: string;
+  slug: string;
+  businessType: string;
+  phone: string;
+  ownerWhatsAppJid: string;
+  address: string;
+  timeZoneId: string;
+  evolutionInstanceName: string;
+}
+
+export async function apiFetch<T = unknown>(
+  path: string,
+  options: RequestInit = {},
+  token?: string | null,
+  activeTenantId?: string | null,
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (activeTenantId) headers['X-Tenant-Id'] = activeTenantId;
+
+  const res = await fetch(path, { ...options, headers });
+  if (!res.ok) {
+    let msg = `Error HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.message) msg = body.message;
+    } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
