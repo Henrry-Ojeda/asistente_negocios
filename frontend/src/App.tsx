@@ -632,7 +632,7 @@ export function App() {
                 </div>
                 <div className="field">
                   <label>Modelo Gemini (opcional)</label>
-                  <input value={aiConfig.geminiModel} onChange={(e) => setAiConfig({ ...aiConfig, geminiModel: e.target.value })} placeholder="gemini-2.5-flash" />
+                  <input value={aiConfig.geminiModel} onChange={(e) => setAiConfig({ ...aiConfig, geminiModel: e.target.value })} placeholder="gemini-3.5-flash-lite" />
                 </div>
                 <div className="field">
                   <label>Nombre del Asistente</label>

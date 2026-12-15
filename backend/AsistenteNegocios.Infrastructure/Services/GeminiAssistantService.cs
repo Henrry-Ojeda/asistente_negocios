@@ -36,7 +36,7 @@ public class GeminiAssistantService
         _availability = availability;
         _protector = protector;
         _fallbackApiKey = config["Gemini:ApiKey"] ?? string.Empty;
-        _fallbackModel = config["Gemini:Model"] ?? "gemini-2.5-flash";
+        _fallbackModel = config["Gemini:Model"] ?? "gemini-3.5-flash-lite";
         _logger = logger;
     }
 
