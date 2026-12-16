@@ -84,7 +84,7 @@ public class ReminderBackgroundService : BackgroundService
         var nowUtc = DateTime.UtcNow;
 
         // 1. Recordatorios de citas próximas
-        var tenants = await db.Tenants.Include(t => t.AiConfig).Where(t => t.IsActive).ToListAsync(ct);
+        var tenants = await db.Tenants.IgnoreQueryFilters().Include(t => t.AiConfig).Where(t => t.IsActive).ToListAsync(ct);
         foreach (var tenant in tenants)
         {
             var cfg = tenant.AiConfig;

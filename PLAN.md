@@ -22,7 +22,12 @@
     - **Número WhatsApp dedicado por empresa** (`WhatsAppAutomationPhone`) separado del número del dueño (`OwnerWhatsAppJid`), con instancia Evolution API aislada y **`WebhookSecret` único por empresa** validado en tiempo constante (`CryptographicOperations.FixedTimeEquals`).
     - **Hardening HTTP y Privacidad:** Cabeceras de seguridad (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`), **Rate Limiting** por IP en `/api/auth/*` (15/min) y `/api/webhooks/*` (120/min), purga automática de mensajes por `DataRetentionDays`, **Derecho al olvido** (`DELETE /api/contacts/{id}`), aviso de privacidad inyectado al asistente y **Registro de Auditoría** (`AuditLogs`).
   - **Pruebas y Docker:** `dotnet test` (3/3 tests en verde: aislamiento multi-tenant, disponibilidad de agenda y cifrado AES-256-GCM / webhook secrets), `Dockerfile` multi-stage y `docker-compose.yml` listo para VPS Contabo (`jarvis_net`).
-- ⏳ **Pendiente:** Crear repositorio remoto en GitHub, configurar `.env` con `GEMINI_API_KEY`, `EVOLUTION_API_KEY` y `SQL_CONNECTION_STRING`, y desplegar en el VPS Contabo.
+- ✅ **Integrado como 4.º Producto BASE en `2olutionov SaaS Manager` (`DB_SAAS_MASTER`, `2026-12-15`):**
+  - Registrado `PROD_ASISTENTE_NEGOCIOS` (`Asistente Negocios IA`), Sistema Base `ASISTENTE_BASE` (`EsSistemaBase = 1`), 8 módulos (`MOD_AN_*`) y 3 planes comerciales visibles en `https://2olutionov-saas-manager.vercel.app/` para crear las empresas hijas.
+- ✅ **Desplegado en Producción (`2026-12-15`):**
+  - **Backend VPS Contabo:** Contenedor `asistente_negocios_api` en redes `jarvis_net` + `sql_server_default` (`127.0.0.1:5080:8080`), expuesto por HTTPS en `https://queseracampoverde.duckdns.org/asistente-api/` (`scripts/deploy_vps.py`).
+  - **Empresa hija `PRUEBA BARBERIA` aprovisionada:** Conectada a `sql_instancia` (`AsistenteNegociosDb`), `ojedahenrryj@gmail.com`, línea `+584120502019`, instancia Evolution `asistente_prueba_barberia`, y simulador IA verificado en vivo.
+  - **Frontend Vercel:** `frontend/vercel.json` proxy → `https://queseracampoverde.duckdns.org/asistente-api/` desplegado en `prueba-barberia.vercel.app`.
 
 ## Comandos Clave
 - **Backend tests:** `dotnet test backend/AsistenteNegocios.sln`

@@ -1,0 +1,20 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://queseracampoverde.duckdns.org/asistente-api/api/:path*"
+    },
+    {
+      "source": "/hubs/:path*",
+      "destination": "https://queseracampoverde.duckdns.org/asistente-api/hubs/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://queseracampoverde.duckdns.org/asistente-api/health"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}

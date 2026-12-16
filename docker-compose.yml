@@ -19,7 +19,10 @@ services:
       - Gemini__Model=${GEMINI_MODEL:-gemini-3.5-flash-lite}
     networks:
       - jarvis_net
+      - sql_server_default
 
 networks:
   jarvis_net:
+    external: true
+  sql_server_default:
     external: true
