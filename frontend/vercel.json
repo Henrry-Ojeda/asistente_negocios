@@ -9,6 +9,10 @@
       "destination": "https://queseracampoverde.duckdns.org/asistente-api/hubs/:path*"
     },
     {
+      "source": "/uploads/:path*",
+      "destination": "https://queseracampoverde.duckdns.org/asistente-api/uploads/:path*"
+    },
+    {
       "source": "/health",
       "destination": "https://queseracampoverde.duckdns.org/asistente-api/health"
     },

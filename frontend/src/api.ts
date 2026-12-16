@@ -47,6 +47,7 @@ export interface CatalogItem {
   currency: string;
   durationMinutes?: number | null;
   stock?: number | null;
+  imageUrl?: string;
   attributesJson: string;
   isActive: boolean;
 }
@@ -187,4 +188,27 @@ export async function apiFetch<T = unknown>(
     throw new Error(msg);
   }
   return res.json() as Promise<T>;
+}
+
+export async function uploadImage(
+  file: File,
+  token?: string | null,
+  activeTenantId?: string | null,
+): Promise<{ url: string; fileName: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (activeTenantId) headers['X-Tenant-Id'] = activeTenantId;
+
+  const res = await fetch('/api/media/upload', { method: 'POST', headers, body: form });
+  if (!res.ok) {
+    let msg = `Error subiendo imagen (HTTP ${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.message) msg = body.message;
+    } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  return res.json();
 }

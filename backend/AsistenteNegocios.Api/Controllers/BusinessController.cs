@@ -293,6 +293,39 @@ public class BusinessController : ControllerBase
         return Ok(new { ok = true });
     }
 
+    // --- SUBIDA DE FOTOS (CORTES, PROPIEDADES, ROPA, LOGO) ---
+    [HttpPost("media/upload")]
+    [RequestSizeLimit(6 * 1024 * 1024)]
+    public async Task<IActionResult> UploadMedia([FromForm] IFormFile file, CancellationToken ct)
+    {
+        var tid = RequireTenantId();
+        if (file is null || file.Length == 0)
+            return BadRequest(new { message = "Selecciona una imagen válida." });
+        if (file.Length > 5 * 1024 * 1024)
+            return BadRequest(new { message = "La imagen supera el máximo de 5 MB." });
+
+        var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+        var allowed = new HashSet<string> { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
+        if (!allowed.Contains(ext))
+            return BadRequest(new { message = "Formato no soportado. Usa JPG, PNG o WEBP." });
+
+        var uploadsRoot = Path.Combine(Directory.GetCurrentDirectory(), "uploads", tid.ToString("N"));
+        Directory.CreateDirectory(uploadsRoot);
+        var fileName = $"{Guid.NewGuid():N}{ext}";
+        var fullPath = Path.Combine(uploadsRoot, fileName);
+
+        await using (var stream = System.IO.File.Create(fullPath))
+        {
+            await file.CopyToAsync(stream, ct);
+        }
+
+        var relativeUrl = $"/uploads/{tid:N}/{fileName}";
+        AddAudit(tid, "MEDIA_UPLOADED", $"Imagen subida ({file.FileName}, {file.Length / 1024} KB).");
+        await _db.SaveChangesAsync(ct);
+
+        return Ok(new { url = relativeUrl, fileName });
+    }
+
     // --- CONTACTOS / CRM / CHATS ---
     [HttpGet("contacts")]
     public async Task<IActionResult> ListContacts(CancellationToken ct)

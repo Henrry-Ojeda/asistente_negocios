@@ -6,8 +6,10 @@ import {
   Bot,
   Building2,
   Calendar,
+  Clock,
   Download,
   Edit3,
+  Image as ImageIcon,
   LayoutDashboard,
   LogOut,
   MessageSquare,
@@ -21,10 +23,12 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   UserCheck,
 } from 'lucide-react';
 import {
   apiFetch,
+  uploadImage,
   type AdminTenantItem,
   type AiConfigData,
   type AppointmentItem,
@@ -41,6 +45,54 @@ import {
 
 type ClientTabKey = 'dashboard' | 'reports' | 'catalog' | 'inbox' | 'appointments' | 'config';
 type AdminTabKey = 'tenants' | 'create';
+type ConfigSubTab = 'hours' | 'ai' | 'whatsapp' | 'brand';
+
+const DAYS_LIST: { key: string; label: string }[] = [
+  { key: 'mon', label: 'Lunes' },
+  { key: 'tue', label: 'Martes' },
+  { key: 'wed', label: 'Miércoles' },
+  { key: 'thu', label: 'Jueves' },
+  { key: 'fri', label: 'Viernes' },
+  { key: 'sat', label: 'Sábado' },
+  { key: 'sun', label: 'Domingo' },
+];
+
+type DaySchedule = { open: boolean; start: string; end: string };
+type WeekSchedule = Record<string, DaySchedule>;
+
+function parseHoursJson(raw?: string): WeekSchedule {
+  const out: WeekSchedule = {};
+  let parsed: Record<string, string> = {};
+  try {
+    if (raw) parsed = JSON.parse(raw);
+  } catch { /* ignore */ }
+  for (const d of DAYS_LIST) {
+    const val = (parsed[d.key] || '').trim();
+    if (!val || val.toLowerCase() === 'closed') {
+      out[d.key] = { open: false, start: '09:00', end: '18:00' };
+    } else {
+      const [s, e] = val.split('-').map((x) => x.trim());
+      out[d.key] = { open: true, start: s || '09:00', end: e || '18:00' };
+    }
+  }
+  return out;
+}
+
+function serializeHoursJson(week: WeekSchedule): string {
+  const obj: Record<string, string> = {};
+  for (const d of DAYS_LIST) {
+    const day = week[d.key];
+    obj[d.key] = day?.open ? `${day.start || '09:00'}-${day.end || '18:00'}` : 'closed';
+  }
+  return JSON.stringify(obj);
+}
+
+const TONE_PRESETS = [
+  'Cercano, amigable y servicial',
+  'Profesional, elegante y consultivo',
+  'Dinámico, juvenil y orientado a ventas',
+  'Cálido, empático y claro',
+];
 
 const PALETTE_PRESETS = [
   { name: '💈 Barbería Dorada', primary: '#d97706', bg: '#14110f', surface: '#1f1a17', accent: '#f59e0b' },
@@ -70,6 +122,8 @@ export function App() {
 
   const [clientTab, setClientTab] = useState<ClientTabKey>('dashboard');
   const [adminTab, setAdminTab] = useState<AdminTabKey>('tenants');
+  const [configSubTab, setConfigSubTab] = useState<ConfigSubTab>('hours');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [notice, setNotice] = useState<string>('');
   const [error, setError] = useState<string>('');
 
@@ -96,7 +150,7 @@ export function App() {
   const [catalogFilter, setCatalogFilter] = useState<string>('Todas');
   const [catalogSearch, setCatalogSearch] = useState<string>('');
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
-  const [editItemDraft, setEditItemDraft] = useState({ name: '', category: '', description: '', price: '', currency: 'USD', durationMinutes: '', stock: '', isActive: true });
+  const [editItemDraft, setEditItemDraft] = useState({ name: '', category: '', description: '', price: '', currency: 'USD', durationMinutes: '', stock: '', imageUrl: '', isActive: true });
 
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
@@ -111,7 +165,7 @@ export function App() {
   const [replyText, setReplyText] = useState('');
   const [simInput, setSimInput] = useState('');
   const [simReply, setSimReply] = useState('');
-  const [newItem, setNewItem] = useState({ name: '', category: 'General', description: '', price: '20', currency: 'USD', durationMinutes: '30', stock: '', attributesJson: '{}' });
+  const [newItem, setNewItem] = useState({ name: '', category: 'General', description: '', price: '20', currency: 'USD', durationMinutes: '30', stock: '', imageUrl: '', attributesJson: '{}' });
 
   const isSuperAdmin = user?.role === 'SuperAdmin';
   const activeTenantHeader = isSuperAdmin ? impersonatedTenantId : null;
@@ -289,13 +343,29 @@ export function App() {
         currency: newItem.currency || 'USD',
         durationMinutes: newItem.durationMinutes ? Number(newItem.durationMinutes) : null,
         stock: newItem.stock ? Number(newItem.stock) : null,
+        imageUrl: newItem.imageUrl || '',
         attributesJson: newItem.attributesJson || '{}',
         isActive: true,
       }),
     }, token, activeTenantHeader);
-    setNewItem({ name: '', category: 'General', description: '', price: '20', currency: 'USD', durationMinutes: '30', stock: '', attributesJson: '{}' });
+    setNewItem({ name: '', category: 'General', description: '', price: '20', currency: 'USD', durationMinutes: '30', stock: '', imageUrl: '', attributesJson: '{}' });
     setNotice('Ítem agregado a la lista de precios.');
     loadTenantPortalData(token, activeTenantHeader, reportDays);
+  };
+
+  const handleUploadFile = async (file: File | undefined, onUploaded: (url: string) => void) => {
+    if (!file || !token) return;
+    setUploadingPhoto(true);
+    setError('');
+    try {
+      const res = await uploadImage(file, token, activeTenantHeader);
+      onUploaded(res.url);
+      setNotice('Foto subida correctamente.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error subiendo foto');
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const startEditCatalog = (item: CatalogItem) => {
@@ -308,6 +378,7 @@ export function App() {
       currency: item.currency || 'USD',
       durationMinutes: item.durationMinutes != null ? String(item.durationMinutes) : '',
       stock: item.stock != null ? String(item.stock) : '',
+      imageUrl: item.imageUrl || '',
       isActive: item.isActive,
     });
   };
@@ -324,6 +395,7 @@ export function App() {
         currency: editItemDraft.currency || 'USD',
         durationMinutes: editItemDraft.durationMinutes ? Number(editItemDraft.durationMinutes) : null,
         stock: editItemDraft.stock ? Number(editItemDraft.stock) : null,
+        imageUrl: editItemDraft.imageUrl || '',
         attributesJson: '{}',
         isActive: editItemDraft.isActive,
       }),
@@ -819,11 +891,11 @@ export function App() {
         {/* PRECIOS Y LISTAS */}
         {clientTab === 'catalog' && (
           <>
-            <h2 style={{ marginTop: 0 }}>Configuración de Precios y Listas</h2>
+            <h2 style={{ marginTop: 0 }}>Precios, Listas y Galería de Fotos</h2>
             <div className="card">
-              <h3 style={{ marginTop: 0 }}>Agregar a la Lista de Precios</h3>
-              <form onSubmit={handleAddCatalog} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
-                <input required placeholder="Nombre del servicio/producto" value={newItem.name} onChange={(e) => setNewItem({ ...newItem, name: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+              <h3 style={{ marginTop: 0 }}>Agregar servicio, producto o propiedad</h3>
+              <form onSubmit={handleAddCatalog} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, alignItems: 'center' }}>
+                <input required placeholder="Nombre (ej. Corte Fade / Apto 3 Hab)" value={newItem.name} onChange={(e) => setNewItem({ ...newItem, name: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
                 <input placeholder="Lista / Categoría" value={newItem.category} onChange={(e) => setNewItem({ ...newItem, category: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
                 <input type="number" step="0.01" placeholder="Precio" value={newItem.price} onChange={(e) => setNewItem({ ...newItem, price: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
                 <select value={newItem.currency} onChange={(e) => setNewItem({ ...newItem, currency: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }}>
@@ -833,9 +905,20 @@ export function App() {
                 </select>
                 <input type="number" placeholder="Duración (min)" value={newItem.durationMinutes} onChange={(e) => setNewItem({ ...newItem, durationMinutes: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
                 <input type="number" placeholder="Stock (opc.)" value={newItem.stock} onChange={(e) => setNewItem({ ...newItem, stock: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
-                <input placeholder="Descripción" value={newItem.description} onChange={(e) => setNewItem({ ...newItem, description: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <input placeholder="Descripción breve" value={newItem.description} onChange={(e) => setNewItem({ ...newItem, description: e.target.value })} style={{ padding: 10, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                <label className="btn secondary sm" style={{ cursor: 'pointer', height: 40 }}>
+                  <Upload size={14} /> {uploadingPhoto ? 'Subiendo...' : newItem.imageUrl ? 'Foto lista ✓' : 'Subir Foto'}
+                  <input type="file" accept="image/*" hidden onChange={(e) => handleUploadFile(e.target.files?.[0], (url) => setNewItem((prev) => ({ ...prev, imageUrl: url })))} />
+                </label>
                 <button className="btn" type="submit">+ Agregar</button>
               </form>
+              {newItem.imageUrl && (
+                <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <img src={newItem.imageUrl} alt="Vista previa" style={{ width: 54, height: 54, objectFit: 'cover', borderRadius: 10, border: '1px solid var(--border)' }} />
+                  <span className="muted">Foto adjunta lista para guardar.</span>
+                  <button type="button" className="btn danger sm" onClick={() => setNewItem({ ...newItem, imageUrl: '' })}>Quitar</button>
+                </div>
+              )}
             </div>
 
             <div className="card">
@@ -857,12 +940,21 @@ export function App() {
 
               <table className="table">
                 <thead>
-                  <tr><th>Nombre / Descripción</th><th>Lista</th><th>Precio</th><th>Duración / Stock</th><th>Estado</th><th>Acciones</th></tr>
+                  <tr><th>Foto</th><th>Nombre / Descripción</th><th>Lista</th><th>Precio</th><th>Duración / Stock</th><th>Estado</th><th>Acciones</th></tr>
                 </thead>
                 <tbody>
                   {filteredCatalog.map((item) => (
                     editingItemId === item.id ? (
                       <tr key={item.id}>
+                        <td>
+                          <label className="btn secondary sm" style={{ cursor: 'pointer' }}>
+                            <Upload size={13} /> {editItemDraft.imageUrl ? 'Cambiar' : 'Foto'}
+                            <input type="file" accept="image/*" hidden onChange={(e) => handleUploadFile(e.target.files?.[0], (url) => setEditItemDraft((prev) => ({ ...prev, imageUrl: url })))} />
+                          </label>
+                          {editItemDraft.imageUrl && (
+                            <img src={editItemDraft.imageUrl} alt="" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 8, display: 'block', marginTop: 4 }} />
+                          )}
+                        </td>
                         <td>
                           <input value={editItemDraft.name} onChange={(e) => setEditItemDraft({ ...editItemDraft, name: e.target.value })} style={{ width: '100%', padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428', marginBottom: 4 }} />
                           <input value={editItemDraft.description} onChange={(e) => setEditItemDraft({ ...editItemDraft, description: e.target.value })} style={{ width: '100%', padding: 6, borderRadius: 6, border: '1px solid var(--border)', background: '#0d1428' }} />
@@ -887,14 +979,25 @@ export function App() {
                       </tr>
                     ) : (
                       <tr key={item.id}>
+                        <td>
+                          {item.imageUrl ? (
+                            <a href={item.imageUrl} target="_blank" rel="noreferrer">
+                              <img src={item.imageUrl} alt={item.name} style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 10, border: '1px solid var(--border)' }} />
+                            </a>
+                          ) : (
+                            <div style={{ width: 48, height: 48, borderRadius: 10, background: 'var(--surface-2)', display: 'grid', placeItems: 'center', color: 'var(--muted)' }}>
+                              <ImageIcon size={18} />
+                            </div>
+                          )}
+                        </td>
                         <td><strong>{item.name}</strong><div className="muted" style={{ fontSize: '0.8rem' }}>{item.description}</div></td>
                         <td><span className="badge">{item.category}</span></td>
                         <td><strong>{item.currency} {item.price}</strong></td>
                         <td className="muted">{item.durationMinutes ? `${item.durationMinutes} min` : '—'} / {item.stock ?? '∞'}</td>
                         <td><span className={`badge ${item.isActive ? 'ok' : 'err'}`}>{item.isActive ? 'Activo' : 'Inactivo'}</span></td>
                         <td style={{ display: 'flex', gap: 6 }}>
-                          <button className="btn secondary sm" onClick={() => startEditCatalog(item)}><Edit3 size={14} /></button>
-                          <button className="btn danger sm" onClick={() => handleDeleteCatalog(item.id)}><Trash2 size={14} /></button>
+                          <button className="btn secondary sm" title="Editar precio o foto" onClick={() => startEditCatalog(item)}><Edit3 size={14} /></button>
+                          <button className="btn danger sm" title="Eliminar" onClick={() => handleDeleteCatalog(item.id)}><Trash2 size={14} /></button>
                         </td>
                       </tr>
                     )
@@ -1005,130 +1108,293 @@ export function App() {
           </>
         )}
 
-        {/* CONFIGURACIÓN, WHATSAPP, CLAVE GEMINI, PALETA Y PRIVACIDAD */}
-        {clientTab === 'config' && aiConfig && (
+        {/* CONFIGURACIÓN FÁCIL POR PESTAÑAS (CERO JSON + EDITOR VISUAL DE HORARIOS + SUBIDA DE LOGO) */}
+        {clientTab === 'config' && aiConfig && (() => {
+          const week = parseHoursJson(aiConfig.businessHoursJson);
+          const updateDay = (key: string, patch: Partial<DaySchedule>) => {
+            const next = { ...week, [key]: { ...week[key], ...patch } };
+            setAiConfig({ ...aiConfig, businessHoursJson: serializeHoursJson(next) });
+          };
+          const copyMondayToWeekdays = () => {
+            const mon = week.mon;
+            const next = { ...week, tue: { ...mon }, wed: { ...mon }, thu: { ...mon }, fri: { ...mon } };
+            setAiConfig({ ...aiConfig, businessHoursJson: serializeHoursJson(next) });
+            setNotice('Horario de Lunes copiado a Lunes–Viernes.');
+          };
+
+          return (
           <>
-            <h2 style={{ marginTop: 0 }}>Configuración — IA, WhatsApp, Marca y Privacidad</h2>
-            <div className="card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                <div>
-                  <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <QrCode size={18} /> WhatsApp Dedicado ({aiConfig.whatsAppAutomationPhone || aiConfig.evolutionInstanceName})
-                    {aiConfig.webhookProtected && <span className="badge ok">Webhook Cifrado</span>}
-                  </h3>
-                  <div className="muted">Conecta el número propio del negocio escaneando el QR de Evolution API.</div>
-                </div>
-                <button className="btn" onClick={handleConnectWhatsApp}>Generar QR / Verificar Estado</button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+              <h2 style={{ margin: 0 }}>Configuración de tu Negocio</h2>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className={`btn sm ${configSubTab === 'hours' ? '' : 'secondary'}`} onClick={() => setConfigSubTab('hours')}>
+                  <Clock size={14} /> Horarios y Negocio
+                </button>
+                <button type="button" className={`btn sm ${configSubTab === 'ai' ? '' : 'secondary'}`} onClick={() => setConfigSubTab('ai')}>
+                  <Bot size={14} /> Asistente IA
+                </button>
+                <button type="button" className={`btn sm ${configSubTab === 'whatsapp' ? '' : 'secondary'}`} onClick={() => setConfigSubTab('whatsapp')}>
+                  <QrCode size={14} /> WhatsApp (QR)
+                </button>
+                <button type="button" className={`btn sm ${configSubTab === 'brand' ? '' : 'secondary'}`} onClick={() => setConfigSubTab('brand')}>
+                  <Palette size={14} /> Marca y Privacidad
+                </button>
               </div>
-              {qrData && (
-                <div style={{ marginTop: 14 }}>
-                  <span className={`badge ${qrData.connected ? 'ok' : 'warn'}`}>Estado: {qrData.state}</span>
-                  {qrData.qrBase64 && (
-                    <div style={{ marginTop: 12 }}>
-                      <img src={qrData.qrBase64.startsWith('data:') ? qrData.qrBase64 : `data:image/png;base64,${qrData.qrBase64}`} alt="QR WhatsApp" style={{ width: 230, borderRadius: 12, background: '#fff', padding: 8 }} />
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
 
-            <form className="card" onSubmit={(e) => handleSaveConfig(e, false)}>
-              <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><ShieldCheck size={18} /> Clave Gemini Propia (BYOK) y Línea de Automatización</h3>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div className="field">
-                  <label>Número WhatsApp propio de automatización (Bot)</label>
-                  <input value={aiConfig.whatsAppAutomationPhone} onChange={(e) => setAiConfig({ ...aiConfig, whatsAppAutomationPhone: e.target.value })} placeholder="+584121234567" />
-                </div>
-                <div className="field">
-                  <label>WhatsApp del Dueño (resumen matutino y alertas)</label>
-                  <input value={aiConfig.ownerWhatsAppJid} onChange={(e) => setAiConfig({ ...aiConfig, ownerWhatsAppJid: e.target.value })} placeholder="584129876543" />
-                </div>
-                <div className="field">
-                  <label>
-                    Gemini API Key de esta empresa (cifrada AES-256-GCM){' '}
-                    {aiConfig.hasCustomGeminiKey && <span className="badge ok">Activa: {aiConfig.geminiKeyHint}</span>}
-                  </label>
-                  <input
-                    type="password"
-                    value={newGeminiKey}
-                    onChange={(e) => setNewGeminiKey(e.target.value)}
-                    placeholder={aiConfig.hasCustomGeminiKey ? 'Dejar vacío para mantener la clave actual' : 'Pega aquí tu AIza...'}
-                  />
-                </div>
-                <div className="field">
-                  <label>Modelo Gemini (opcional)</label>
-                  <input value={aiConfig.geminiModel} onChange={(e) => setAiConfig({ ...aiConfig, geminiModel: e.target.value })} placeholder="gemini-3.5-flash-lite" />
-                </div>
-                <div className="field">
-                  <label>Nombre del Asistente</label>
-                  <input value={aiConfig.assistantName} onChange={(e) => setAiConfig({ ...aiConfig, assistantName: e.target.value })} />
-                </div>
-                <div className="field">
-                  <label>Tono de voz</label>
-                  <input value={aiConfig.tone} onChange={(e) => setAiConfig({ ...aiConfig, tone: e.target.value })} />
-                </div>
-                <div className="field">
-                  <label>Dirección del negocio</label>
-                  <input value={aiConfig.address} onChange={(e) => setAiConfig({ ...aiConfig, address: e.target.value })} />
-                </div>
-                <div className="field">
-                  <label>Retención automática de chats (días — Privacidad)</label>
-                  <input type="number" min={7} max={3650} value={aiConfig.dataRetentionDays} onChange={(e) => setAiConfig({ ...aiConfig, dataRetentionDays: Number(e.target.value) || 90 })} />
-                </div>
-              </div>
-              <div className="field">
-                <label>Aviso de Privacidad del negocio</label>
-                <input value={aiConfig.privacyNotice} onChange={(e) => setAiConfig({ ...aiConfig, privacyNotice: e.target.value })} />
-              </div>
-              <div className="field">
-                <label>Instrucciones del sistema (Prompt del negocio)</label>
-                <textarea rows={4} value={aiConfig.systemPrompt} onChange={(e) => setAiConfig({ ...aiConfig, systemPrompt: e.target.value })} />
-              </div>
-              <div className="field">
-                <label>Horarios de atención (JSON por día)</label>
-                <input value={aiConfig.businessHoursJson} onChange={(e) => setAiConfig({ ...aiConfig, businessHoursJson: e.target.value })} />
-              </div>
-
-              <div style={{ borderTop: '1px solid var(--border)', marginTop: 14, paddingTop: 14 }}>
-                <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><Palette size={18} /> Paleta de Colores y Marca de la Empresa</h3>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-                  {PALETTE_PRESETS.map((p) => (
-                    <button
-                      key={p.name}
-                      type="button"
-                      className="btn secondary sm"
-                      onClick={() => setAiConfig({ ...aiConfig, primaryColor: p.primary, backgroundColor: p.bg, surfaceColor: p.surface, accentColor: p.accent })}
-                    >
-                      <span style={{ width: 10, height: 10, borderRadius: '50%', background: p.primary, display: 'inline-block' }} />
-                      {p.name}
+            <form onSubmit={(e) => handleSaveConfig(e, false)}>
+              {/* SUB-TAB 1: HORARIOS VISUALES Y DATOS DEL NEGOCIO */}
+              {configSubTab === 'hours' && (
+                <div className="card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+                    <div>
+                      <h3 style={{ margin: 0 }}>Horarios de Atención (Fácil por día)</h3>
+                      <div className="muted">Activa los días abiertos y elige la hora de apertura y cierre. La IA respetará estos horarios al agendar citas.</div>
+                    </div>
+                    <button type="button" className="btn secondary sm" onClick={copyMondayToWeekdays}>
+                      Copiar Lunes a Lun–Vie
                     </button>
-                  ))}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
-                  <div className="field">
-                    <label>Color Primario</label>
-                    <input type="color" value={aiConfig.primaryColor || '#4f8cff'} onChange={(e) => setAiConfig({ ...aiConfig, primaryColor: e.target.value })} style={{ height: 42, padding: 4 }} />
                   </div>
-                  <div className="field">
-                    <label>Fondo Principal</label>
-                    <input type="color" value={aiConfig.backgroundColor || '#0b1020'} onChange={(e) => setAiConfig({ ...aiConfig, backgroundColor: e.target.value })} style={{ height: 42, padding: 4 }} />
-                  </div>
-                  <div className="field">
-                    <label>Tarjetas / Paneles</label>
-                    <input type="color" value={aiConfig.surfaceColor || '#131b31'} onChange={(e) => setAiConfig({ ...aiConfig, surfaceColor: e.target.value })} style={{ height: 42, padding: 4 }} />
-                  </div>
-                  <div className="field">
-                    <label>Color de Acento</label>
-                    <input type="color" value={aiConfig.accentColor || '#22c55e'} onChange={(e) => setAiConfig({ ...aiConfig, accentColor: e.target.value })} style={{ height: 42, padding: 4 }} />
-                  </div>
-                </div>
-                <div className="field">
-                  <label>URL del Logo de la empresa (opcional)</label>
-                  <input value={aiConfig.logoUrl || ''} onChange={(e) => setAiConfig({ ...aiConfig, logoUrl: e.target.value })} placeholder="https://..." />
-                </div>
-              </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
+                  <div style={{ display: 'grid', gap: 8, marginBottom: 18 }}>
+                    {DAYS_LIST.map((d) => {
+                      const day = week[d.key];
+                      return (
+                        <div
+                          key={d.key}
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '120px 110px 1fr 1fr',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: '10px 12px',
+                            borderRadius: 10,
+                            background: 'var(--surface-2)',
+                            border: '1px solid var(--border)',
+                          }}
+                        >
+                          <strong>{d.label}</strong>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: '0.85rem' }}>
+                            <input
+                              type="checkbox"
+                              checked={day.open}
+                              onChange={(e) => updateDay(d.key, { open: e.target.checked })}
+                            />
+                            {day.open ? 'Abierto' : 'Cerrado'}
+                          </label>
+                          {day.open ? (
+                            <>
+                              <input type="time" value={day.start} onChange={(e) => updateDay(d.key, { start: e.target.value })} style={{ padding: 7, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                              <input type="time" value={day.end} onChange={(e) => updateDay(d.key, { end: e.target.value })} style={{ padding: 7, borderRadius: 8, border: '1px solid var(--border)', background: '#0d1428' }} />
+                            </>
+                          ) : (
+                            <div className="muted" style={{ gridColumn: 'span 2', fontSize: '0.82rem' }}>No se aceptan citas este día</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                    <div className="field">
+                      <label>Dirección del negocio</label>
+                      <input value={aiConfig.address} onChange={(e) => setAiConfig({ ...aiConfig, address: e.target.value })} placeholder="Ej. Av. Bella Vista, Maracaibo" />
+                    </div>
+                    <div className="field">
+                      <label>Recordatorio automático antes de la cita</label>
+                      <select
+                        value={aiConfig.reminderMinutesBefore}
+                        onChange={(e) => setAiConfig({ ...aiConfig, reminderMinutesBefore: Number(e.target.value) })}
+                      >
+                        <option value={30}>30 minutos antes</option>
+                        <option value={60}>1 hora antes</option>
+                        <option value={120}>2 horas antes (Recomendado)</option>
+                        <option value={1440}>24 horas antes</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Hora del resumen matutino al dueño</label>
+                      <input type="time" value={aiConfig.morningSummaryHour || '08:00'} onChange={(e) => setAiConfig({ ...aiConfig, morningSummaryHour: e.target.value })} />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB 2: ASISTENTE IA & GEMINI BYOK */}
+              {configSubTab === 'ai' && (
+                <div className="card">
+                  <h3 style={{ marginTop: 0 }}>Personalidad del Asistente y Clave Gemini</h3>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div className="field">
+                      <label>Nombre del Asistente</label>
+                      <input value={aiConfig.assistantName} onChange={(e) => setAiConfig({ ...aiConfig, assistantName: e.target.value })} />
+                    </div>
+                    <div className="field">
+                      <label>Tono de atención</label>
+                      <input value={aiConfig.tone} onChange={(e) => setAiConfig({ ...aiConfig, tone: e.target.value })} />
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+                    {TONE_PRESETS.map((t) => (
+                      <button key={t} type="button" className="btn secondary sm" onClick={() => setAiConfig({ ...aiConfig, tone: t })}>
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="field">
+                    <label>Instrucciones de cómo atender a tus clientes</label>
+                    <textarea rows={4} value={aiConfig.systemPrompt} onChange={(e) => setAiConfig({ ...aiConfig, systemPrompt: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label>Mensaje fuera de horario</label>
+                    <input value={aiConfig.outOfHoursMessage} onChange={(e) => setAiConfig({ ...aiConfig, outOfHoursMessage: e.target.value })} />
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                    <div className="field">
+                      <label>
+                        API Key de Gemini propia (cifrada AES-256){' '}
+                        {aiConfig.hasCustomGeminiKey && <span className="badge ok">Activa: {aiConfig.geminiKeyHint}</span>}
+                      </label>
+                      <input
+                        type="password"
+                        value={newGeminiKey}
+                        onChange={(e) => setNewGeminiKey(e.target.value)}
+                        placeholder={aiConfig.hasCustomGeminiKey ? 'Dejar vacío para mantener la clave actual' : 'Pega aquí tu AIza...'}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Modelo Gemini</label>
+                      <input value={aiConfig.geminiModel} onChange={(e) => setAiConfig({ ...aiConfig, geminiModel: e.target.value })} placeholder="gemini-3.5-flash-lite" />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB 3: WHATSAPP PROPIO (QR) */}
+              {configSubTab === 'whatsapp' && (
+                <div className="card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+                    <div>
+                      <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <QrCode size={18} /> WhatsApp Dedicado ({aiConfig.whatsAppAutomationPhone || aiConfig.evolutionInstanceName})
+                        {aiConfig.webhookProtected && <span className="badge ok">Webhook Cifrado</span>}
+                      </h3>
+                      <div className="muted">Conecta el número propio de tu negocio escaneando el QR de WhatsApp.</div>
+                    </div>
+                    <button type="button" className="btn" onClick={handleConnectWhatsApp}>Generar QR / Verificar Estado</button>
+                  </div>
+
+                  {qrData && (
+                    <div style={{ marginBottom: 16 }}>
+                      <span className={`badge ${qrData.connected ? 'ok' : 'warn'}`}>Estado: {qrData.state}</span>
+                      {qrData.qrBase64 && (
+                        <div style={{ marginTop: 12 }}>
+                          <img src={qrData.qrBase64.startsWith('data:') ? qrData.qrBase64 : `data:image/png;base64,${qrData.qrBase64}`} alt="QR WhatsApp" style={{ width: 230, borderRadius: 12, background: '#fff', padding: 8 }} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div className="field">
+                      <label>Número WhatsApp propio del Bot</label>
+                      <input value={aiConfig.whatsAppAutomationPhone} onChange={(e) => setAiConfig({ ...aiConfig, whatsAppAutomationPhone: e.target.value })} placeholder="+584121234567" />
+                    </div>
+                    <div className="field">
+                      <label>WhatsApp del Dueño (resumen matutino y alertas)</label>
+                      <input value={aiConfig.ownerWhatsAppJid} onChange={(e) => setAiConfig({ ...aiConfig, ownerWhatsAppJid: e.target.value })} placeholder="584129876543" />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-TAB 4: MARCA, PALETA DE COLORES Y PRIVACIDAD */}
+              {configSubTab === 'brand' && (
+                <>
+                  <div className="card">
+                    <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><Palette size={18} /> Logo y Paleta de Colores de tu Empresa</h3>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', marginBottom: 16, padding: 12, borderRadius: 12, background: 'var(--surface-2)' }}>
+                      {aiConfig.logoUrl ? (
+                        <img src={aiConfig.logoUrl} alt="Logo empresa" style={{ width: 56, height: 56, borderRadius: 12, objectFit: 'cover', border: '1px solid var(--border)' }} />
+                      ) : (
+                        <div style={{ width: 56, height: 56, borderRadius: 12, background: '#0d1428', display: 'grid', placeItems: 'center', fontSize: '1.5rem' }}>🤖</div>
+                      )}
+                      <div style={{ flex: 1 }}>
+                        <strong>Logo de tu negocio</strong>
+                        <div className="muted" style={{ fontSize: '0.8rem' }}>Sube tu logo desde tu PC o celular (JPG, PNG o WEBP).</div>
+                      </div>
+                      <label className="btn secondary sm" style={{ cursor: 'pointer' }}>
+                        <Upload size={14} /> {uploadingPhoto ? 'Subiendo...' : 'Subir Logo'}
+                        <input type="file" accept="image/*" hidden onChange={(e) => handleUploadFile(e.target.files?.[0], (url) => setAiConfig((prev) => prev ? { ...prev, logoUrl: url } : prev))} />
+                      </label>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                      {PALETTE_PRESETS.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          className="btn secondary sm"
+                          onClick={() => setAiConfig({ ...aiConfig, primaryColor: p.primary, backgroundColor: p.bg, surfaceColor: p.surface, accentColor: p.accent })}
+                        >
+                          <span style={{ width: 10, height: 10, borderRadius: '50%', background: p.primary, display: 'inline-block' }} />
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
+                      <div className="field">
+                        <label>Color Primario</label>
+                        <input type="color" value={aiConfig.primaryColor || '#4f8cff'} onChange={(e) => setAiConfig({ ...aiConfig, primaryColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                      </div>
+                      <div className="field">
+                        <label>Fondo Principal</label>
+                        <input type="color" value={aiConfig.backgroundColor || '#0b1020'} onChange={(e) => setAiConfig({ ...aiConfig, backgroundColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                      </div>
+                      <div className="field">
+                        <label>Tarjetas / Paneles</label>
+                        <input type="color" value={aiConfig.surfaceColor || '#131b31'} onChange={(e) => setAiConfig({ ...aiConfig, surfaceColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                      </div>
+                      <div className="field">
+                        <label>Color de Acento</label>
+                        <input type="color" value={aiConfig.accentColor || '#22c55e'} onChange={(e) => setAiConfig({ ...aiConfig, accentColor: e.target.value })} style={{ height: 42, padding: 4 }} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="card">
+                    <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><ShieldCheck size={18} /> Privacidad y Auditoría</h3>
+                    <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', gap: 12 }}>
+                      <div className="field">
+                        <label>Retención de chats (días)</label>
+                        <input type="number" min={7} max={3650} value={aiConfig.dataRetentionDays} onChange={(e) => setAiConfig({ ...aiConfig, dataRetentionDays: Number(e.target.value) || 90 })} />
+                      </div>
+                      <div className="field">
+                        <label>Aviso de Privacidad del negocio</label>
+                        <input value={aiConfig.privacyNotice} onChange={(e) => setAiConfig({ ...aiConfig, privacyNotice: e.target.value })} />
+                      </div>
+                    </div>
+                    {auditLogs.length > 0 && (
+                      <table className="table" style={{ marginTop: 8 }}>
+                        <thead><tr><th>Fecha</th><th>Acción</th><th>Detalle</th></tr></thead>
+                        <tbody>
+                          {auditLogs.slice(0, 8).map((a) => (
+                            <tr key={a.id}>
+                              <td className="muted">{new Date(a.createdAtUtc).toLocaleString()}</td>
+                              <td><span className="badge">{a.action}</span></td>
+                              <td>{a.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* Barra fija de guardar */}
+              <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input type="checkbox" checked={aiConfig.isBotEnabled} onChange={(e) => setAiConfig({ ...aiConfig, isBotEnabled: e.target.checked })} />
                   Asistente IA activo automáticamente en WhatsApp
@@ -1137,32 +1403,13 @@ export function App() {
                   {aiConfig.hasCustomGeminiKey && (
                     <button className="btn danger sm" type="button" onClick={(e) => handleSaveConfig(e, true)}>Quitar Key Propia</button>
                   )}
-                  <button className="btn" type="submit">Guardar Configuración</button>
+                  <button className="btn" type="submit">Guardar Cambios</button>
                 </div>
               </div>
             </form>
-
-            <div className="card">
-              <h3 style={{ marginTop: 0 }}>Registro de Auditoría y Seguridad (Últimos eventos)</h3>
-              {auditLogs.length === 0 ? (
-                <div className="muted">Sin eventos de auditoría registrados todavía.</div>
-              ) : (
-                <table className="table">
-                  <thead><tr><th>Fecha</th><th>Acción</th><th>Detalle</th></tr></thead>
-                  <tbody>
-                    {auditLogs.slice(0, 12).map((a) => (
-                      <tr key={a.id}>
-                        <td className="muted">{new Date(a.createdAtUtc).toLocaleString()}</td>
-                        <td><span className="badge">{a.action}</span></td>
-                        <td>{a.detail}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
           </>
-        )}
+          );
+        })()}
       </main>
     </div>
   );
