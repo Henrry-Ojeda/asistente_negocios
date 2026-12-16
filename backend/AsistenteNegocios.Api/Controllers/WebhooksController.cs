@@ -83,8 +83,25 @@ public class WebhooksController : ControllerBase
         var pushName = dataEl.TryGetProperty("pushName", out var pn) ? pn.GetString() ?? "Cliente" : "Cliente";
         var externalId = keyEl.ValueKind == JsonValueKind.Object && keyEl.TryGetProperty("id", out var eid) ? eid.GetString() ?? "" : "";
 
-        // Extraer texto, audio o imagen (base64 si Evolution envía base64=true)
-        var (text, mediaType, media) = ExtractMessagePayload(dataEl);
+        // Evitar respuestas duplicadas si Evolution API reintenta el mismo webhook
+        if (!string.IsNullOrWhiteSpace(externalId))
+        {
+            var alreadyProcessed = await _db.Messages
+                .IgnoreQueryFilters()
+                .AnyAsync(m => m.TenantId == tenant.Id && m.ExternalMessageId == externalId, ct);
+            if (alreadyProcessed)
+                return Ok(new { ignored = "duplicate_message" });
+        }
+
+        // Extraer texto, audio o imagen (base64 en línea o descarga automática desde Evolution API)
+        var (text, mediaType, media, mediaMimeFallback) = ExtractMessagePayload(dataEl);
+        if (media is null && (mediaType == "audio" || mediaType == "image") && !string.IsNullOrWhiteSpace(externalId))
+        {
+            var downloaded = await _evolution.GetMediaBase64Async(tenant.EvolutionInstanceName, externalId, mediaMimeFallback, ct);
+            if (downloaded.HasValue)
+                media = new IncomingMedia(downloaded.Value.MimeType, downloaded.Value.Base64);
+        }
+
         if (string.IsNullOrWhiteSpace(text) && media is null)
             return Ok(new { ignored = "empty_message" });
 
@@ -150,6 +167,19 @@ public class WebhooksController : ControllerBase
 
             await _evolution.SendTextAsync(tenant.EvolutionInstanceName, remoteJid, aiResult.ReplyText, ct);
 
+            // Si el asistente seleccionó fotos reales del catálogo para enviar al cliente, mandarlas por WhatsApp
+            if (aiResult.PhotosToSend is { Count: > 0 })
+            {
+                var publicExternalBase = "https://queseracampoverde.duckdns.org/asistente-api";
+                foreach (var (url, caption) in aiResult.PhotosToSend)
+                {
+                    var fullUrl = url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                        ? url
+                        : $"{publicExternalBase}{url}";
+                    await _evolution.SendImageAsync(tenant.EvolutionInstanceName, remoteJid, fullUrl, caption, ct);
+                }
+            }
+
             await _hub.Clients.Group($"tenant:{tenant.Id}").SendAsync("NewMessage", new
             {
                 outMsg.Id,
@@ -172,40 +202,48 @@ public class WebhooksController : ControllerBase
         }
     }
 
-    private static (string Text, string MediaType, IncomingMedia? Media) ExtractMessagePayload(JsonElement dataEl)
+    private static (string Text, string MediaType, IncomingMedia? Media, string MimeFallback) ExtractMessagePayload(JsonElement dataEl)
     {
         if (!dataEl.TryGetProperty("message", out var msgEl) || msgEl.ValueKind != JsonValueKind.Object)
-            return ("", "text", null);
+            return ("", "text", null, "text/plain");
+
+        // Desenvolver mensajes efímeros o viewOnce de WhatsApp
+        if (msgEl.TryGetProperty("ephemeralMessage", out var eph) && eph.TryGetProperty("message", out var innerEph))
+            msgEl = innerEph;
+        else if (msgEl.TryGetProperty("viewOnceMessage", out var vo) && vo.TryGetProperty("message", out var innerVo))
+            msgEl = innerVo;
+        else if (msgEl.TryGetProperty("viewOnceMessageV2", out var vo2) && vo2.TryGetProperty("message", out var innerVo2))
+            msgEl = innerVo2;
 
         var base64Top = dataEl.TryGetProperty("base64", out var b64Top) && b64Top.ValueKind == JsonValueKind.String
             ? b64Top.GetString() ?? ""
             : "";
 
         if (msgEl.TryGetProperty("conversation", out var conv) && conv.ValueKind == JsonValueKind.String)
-            return (conv.GetString() ?? "", "text", null);
+            return (conv.GetString() ?? "", "text", null, "text/plain");
 
         if (msgEl.TryGetProperty("extendedTextMessage", out var ext) && ext.TryGetProperty("text", out var extTxt))
-            return (extTxt.GetString() ?? "", "text", null);
+            return (extTxt.GetString() ?? "", "text", null, "text/plain");
 
         if (msgEl.TryGetProperty("audioMessage", out var audio))
         {
-            var mime = audio.TryGetProperty("mimetype", out var m) ? (m.GetString() ?? "audio/ogg").Split(';')[0] : "audio/ogg";
+            var mime = audio.TryGetProperty("mimetype", out var m) ? (m.GetString() ?? "audio/ogg").Split(';')[0].Trim() : "audio/ogg";
             var b64 = !string.IsNullOrWhiteSpace(base64Top)
                 ? base64Top
                 : (audio.TryGetProperty("base64", out var ab) ? ab.GetString() ?? "" : "");
-            return ("", "audio", string.IsNullOrWhiteSpace(b64) ? null : new IncomingMedia(mime, b64));
+            return ("", "audio", string.IsNullOrWhiteSpace(b64) ? null : new IncomingMedia(mime, b64), mime);
         }
 
         if (msgEl.TryGetProperty("imageMessage", out var img))
         {
             var caption = img.TryGetProperty("caption", out var cap) ? cap.GetString() ?? "" : "";
-            var mime = img.TryGetProperty("mimetype", out var m) ? (m.GetString() ?? "image/jpeg").Split(';')[0] : "image/jpeg";
+            var mime = img.TryGetProperty("mimetype", out var m) ? (m.GetString() ?? "image/jpeg").Split(';')[0].Trim() : "image/jpeg";
             var b64 = !string.IsNullOrWhiteSpace(base64Top)
                 ? base64Top
                 : (img.TryGetProperty("base64", out var ib) ? ib.GetString() ?? "" : "");
-            return (caption, "image", string.IsNullOrWhiteSpace(b64) ? null : new IncomingMedia(mime, b64));
+            return (caption, "image", string.IsNullOrWhiteSpace(b64) ? null : new IncomingMedia(mime, b64), mime);
         }
 
-        return ("", "text", null);
+        return ("", "text", null, "text/plain");
     }
 }

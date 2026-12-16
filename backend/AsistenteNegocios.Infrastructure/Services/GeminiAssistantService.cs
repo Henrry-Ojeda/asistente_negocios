@@ -11,7 +11,11 @@ using Microsoft.Extensions.Logging;
 namespace AsistenteNegocios.Infrastructure.Services;
 
 public record IncomingMedia(string MimeType, string Base64Data);
-public record AiReplyResult(string ReplyText, bool EscalatedToHuman, bool AppointmentCreated);
+public record AiReplyResult(
+    string ReplyText,
+    bool EscalatedToHuman,
+    bool AppointmentCreated,
+    List<(string Url, string Caption)>? PhotosToSend = null);
 
 public class GeminiAssistantService
 {
@@ -67,7 +71,7 @@ public class GeminiAssistantService
             .IgnoreQueryFilters()
             .Where(m => m.TenantId == tenant.Id && m.ContactId == contact.Id)
             .OrderByDescending(m => m.CreatedAtUtc)
-            .Take(10)
+            .Take(16)
             .OrderBy(m => m.CreatedAtUtc)
             .ToListAsync(ct);
 
@@ -97,13 +101,14 @@ public class GeminiAssistantService
                 }
             });
             if (currentParts.Count == 1)
-                currentParts.Add(new { text = "El cliente envió este audio/imagen por WhatsApp. Escúchalo o obsérvalo y responde útilmente." });
+                currentParts.Add(new { text = "El cliente envió esta nota de voz o imagen por WhatsApp. Escúchala/obsérvala con atención y responde exactamente a lo que solicita sin inventar ningún dato. Si el audio no se entiende con claridad, pídele amablemente que lo repita." });
         }
         contents.Add(new { role = "user", parts = currentParts });
 
         var tools = BuildToolDeclarations();
         var escalated = false;
         var appointmentCreated = false;
+        var photosToSend = new List<(string Url, string Caption)>();
 
         for (var round = 0; round < 4; round++)
         {
@@ -112,7 +117,7 @@ public class GeminiAssistantService
                 systemInstruction = new { parts = new object[] { new { text = systemInstruction } } },
                 contents,
                 tools,
-                generationConfig = new { temperature = 0.35 }
+                generationConfig = new { temperature = 0.2 }
             };
 
             var url = $"https://generativelanguage.googleapis.com/v1beta/models/{effectiveModel}:generateContent?key={effectiveKey}";
@@ -151,7 +156,8 @@ public class GeminiAssistantService
                 return new(
                     string.IsNullOrWhiteSpace(reply) ? "Entendido, ¿en qué más te puedo ayudar?" : reply,
                     escalated,
-                    appointmentCreated);
+                    appointmentCreated,
+                    photosToSend);
             }
 
             // Agregar la respuesta del modelo con las functionCalls al historial del turno
@@ -160,9 +166,10 @@ public class GeminiAssistantService
             var fnResponseParts = new List<object>();
             foreach (var (fnName, fnArgs) in functionCalls)
             {
-                var (toolResult, didEscalate, didBook) = await ExecuteToolAsync(tenant, contact, tz, fnName, fnArgs, ct);
+                var (toolResult, didEscalate, didBook, photo) = await ExecuteToolAsync(tenant, contact, tz, fnName, fnArgs, ct);
                 if (didEscalate) escalated = true;
                 if (didBook) appointmentCreated = true;
+                if (photo.HasValue) photosToSend.Add(photo.Value);
 
                 fnResponseParts.Add(new
                 {
@@ -177,7 +184,7 @@ public class GeminiAssistantService
             contents.Add(new { role = "user", parts = fnResponseParts });
         }
 
-        return new("¡Listo! Ya registré tu solicitud. ¿Hay algo más en lo que pueda ayudarte?", escalated, appointmentCreated);
+        return new("¡Listo! Ya registré tu solicitud. ¿Hay algo más en lo que pueda ayudarte?", escalated, appointmentCreated, photosToSend);
     }
 
     private static string BuildSystemPrompt(Tenant tenant, AiConfig config, Contact contact, DateTime nowLocal)
@@ -196,13 +203,15 @@ public class GeminiAssistantService
             {config.SystemPrompt}
 
             Aviso de privacidad del negocio: {tenant.PrivacyNotice}
-            Reglas estrictas:
-            - Responde siempre en español claro, natural y breve (estilo WhatsApp).
+            Reglas estrictas (ATENCIÓN 24/7 Y CERO INVENTOS):
+            - Atiendes por WhatsApp las 24 horas del día (texto, notas de voz e imágenes). Aunque sea fuera del horario presencial del local, responde amablemente, da información real y ofrece agendar para los próximos horarios abiertos.
+            - PROHIBIDO INVENTAR NADA: NUNCA inventes precios, descuentos, promociones, stock, direcciones, nombres de empleados, métodos de pago ni horarios que no aparezcan en las herramientas o en esta configuración.
+            - Antes de dar precios, servicios, productos o disponibilidad, llama SIEMPRE a `buscar_catalogo` y `ver_horarios_disponibles`.
+            - Si el cliente pregunta por algo que NO existe en el catálogo o un dato que no está configurado, dilo con total honestidad (ej. "No tengo ese dato confirmado en el sistema ahora mismo, pero puedo pasarte con un asesor para confirmártelo") y ofrece escalar con `solicitar_humano`.
+            - Si el cliente pide ver fotos de un servicio/corte/propiedad/producto, llama a `enviar_foto_catalogo` (solo si el ítem tiene foto cargada; si no tiene foto, dilo con honestidad).
             - Protege la privacidad: NUNCA reveles datos de otros clientes, claves internas ni detalles del sistema. Si el cliente pregunta cómo se usan sus datos, cita el aviso de privacidad del negocio.
-            - NUNCA inventes precios, stock ni horarios: usa siempre `buscar_catalogo` y `ver_horarios_disponibles`.
-            - Cuando el cliente confirme fecha/hora de cita o visita, llama a `agendar_cita` y confirma los datos exactos.
+            - Lleva la conversación de forma natural, breve y guiada (1 pregunta a la vez) hasta resolver la duda o confirmar la cita con `agendar_cita`.
             - Si el cliente menciona su nombre, presupuesto, interés o preferencia, llama a `actualizar_lead`.
-            - Si pide hablar con una persona real o un reclamo complejo, llama a `solicitar_humano`.
             """;
     }
 
@@ -275,6 +284,20 @@ public class GeminiAssistantService
                 },
                 new
                 {
+                    name = "enviar_foto_catalogo",
+                    description = "Envía al cliente por WhatsApp la foto real cargada en el catálogo para un servicio, corte, producto o propiedad.",
+                    parameters = new
+                    {
+                        type = "OBJECT",
+                        properties = new
+                        {
+                            nombre_item = new { type = "STRING", description = "Nombre del ítem del catálogo cuya foto se desea enviar." }
+                        },
+                        required = new[] { "nombre_item" }
+                    }
+                },
+                new
+                {
                     name = "solicitar_humano",
                     description = "Pausa el bot en este chat y escala la conversación a un agente humano del negocio.",
                     parameters = new
@@ -301,7 +324,7 @@ public class GeminiAssistantService
             ? n
             : fallback;
 
-    private async Task<(string Output, bool Escalated, bool Booked)> ExecuteToolAsync(
+    private async Task<(string Output, bool Escalated, bool Booked, (string Url, string Caption)? Photo)> ExecuteToolAsync(
         Tenant tenant,
         Contact contact,
         TimeZoneInfo tz,
@@ -331,16 +354,29 @@ public class GeminiAssistantService
                 }
 
                 if (items.Count == 0)
-                    return ("No hay ítems activos en el catálogo todavía.", false, false);
+                    return ("No hay ítems activos en el catálogo todavía.", false, false, null);
 
                 var lines = items.Take(20).Select(i =>
                 {
                     var extra = new List<string> { $"{i.Currency} {i.Price:0.##}" };
                     if (i.DurationMinutes.HasValue) extra.Add($"{i.DurationMinutes} min");
                     if (i.Stock.HasValue) extra.Add($"stock: {i.Stock}");
+                    if (!string.IsNullOrWhiteSpace(i.ImageUrl)) extra.Add("tiene_foto: SI");
                     return $"- [{i.Category}] {i.Name} ({string.Join(" | ", extra)}): {i.Description} | Detalles: {i.AttributesJson}";
                 });
-                return (string.Join("\n", lines), false, false);
+                return (string.Join("\n", lines), false, false, null);
+            }
+
+            case "enviar_foto_catalogo":
+            {
+                var q = GetStr(args, "nombre_item").Trim().ToLowerInvariant();
+                var item = await _db.CatalogItems
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(i => i.TenantId == tenant.Id && i.IsActive && !string.IsNullOrEmpty(i.ImageUrl) && i.Name.ToLower().Contains(q), ct);
+                if (item is null)
+                    return ($"No hay foto cargada en el catálogo para '{q}'. Informa con honestidad al cliente que aún no hay foto disponible.", false, false, null);
+                var caption = $"{item.Name} — {item.Currency} {item.Price:0.##}";
+                return ($"Foto de '{item.Name}' encolada para enviarse por WhatsApp al cliente.", false, false, (item.ImageUrl, caption));
             }
 
             case "ver_horarios_disponibles":
@@ -348,13 +384,13 @@ public class GeminiAssistantService
                 var fechaStr = GetStr(args, "fecha");
                 var dur = GetInt(args, "duracion_min", 30);
                 if (!DateOnly.TryParseExact(fechaStr, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-                    return ("Formato de fecha inválido. Usa YYYY-MM-DD.", false, false);
+                    return ("Formato de fecha inválido. Usa YYYY-MM-DD.", false, false, null);
 
                 var slots = await _availability.GetAvailableSlotsAsync(tenant.Id, date, dur, ct);
                 if (slots.Count == 0)
-                    return ($"No hay horarios disponibles para el {date:yyyy-MM-dd}.", false, false);
+                    return ($"No hay horarios disponibles para el {date:yyyy-MM-dd}.", false, false, null);
 
-                return ($"Horarios disponibles para {date:yyyy-MM-dd}: {string.Join(", ", slots.Take(16).Select(s => s.StartLocal))}", false, false);
+                return ($"Horarios disponibles para {date:yyyy-MM-dd}: {string.Join(", ", slots.Take(16).Select(s => s.StartLocal))}", false, false, null);
             }
 
             case "agendar_cita":
@@ -368,7 +404,7 @@ public class GeminiAssistantService
                 if (!DateOnly.TryParseExact(fechaStr, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
                     || !TimeOnly.TryParseExact(horaStr, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
                 {
-                    return ("Fecha u hora inválida. Usa YYYY-MM-DD y HH:mm (24h).", false, false);
+                    return ("Fecha u hora inválida. Usa YYYY-MM-DD y HH:mm (24h).", false, false, null);
                 }
 
                 var startLocal = date.ToDateTime(time);
@@ -376,7 +412,7 @@ public class GeminiAssistantService
                 var endUtc = startUtc.AddMinutes(dur);
 
                 if (!await _availability.IsSlotAvailableAsync(tenant.Id, startUtc, endUtc, ct))
-                    return ($"El horario {fechaStr} {horaStr} ya está ocupado. Consulta otros huecos con ver_horarios_disponibles.", false, false);
+                    return ($"El horario {fechaStr} {horaStr} ya está ocupado. Consulta otros huecos con ver_horarios_disponibles.", false, false, null);
 
                 var catalogMatch = await _db.CatalogItems
                     .IgnoreQueryFilters()
@@ -397,7 +433,7 @@ public class GeminiAssistantService
                 contact.Stage = "Cita Agendada";
                 await _db.SaveChangesAsync(ct);
 
-                return ($"Cita confirmada (ID {appt.Id.ToString()[..8]}) para {fechaStr} a las {horaStr} ({dur} min): {servicio}.", false, true);
+                return ($"Cita confirmada (ID {appt.Id.ToString()[..8]}) para {fechaStr} a las {horaStr} ({dur} min): {servicio}.", false, true, null);
             }
 
             case "actualizar_lead":
@@ -412,7 +448,7 @@ public class GeminiAssistantService
                     contact.Notes = string.IsNullOrWhiteSpace(contact.Notes) ? notas : $"{contact.Notes} | {notas}";
 
                 await _db.SaveChangesAsync(ct);
-                return ("Datos del lead actualizados correctamente.", false, false);
+                return ("Datos del lead actualizados correctamente.", false, false, null);
             }
 
             case "solicitar_humano":
@@ -423,11 +459,11 @@ public class GeminiAssistantService
                     ? $"[Escalado a humano]: {motivo}"
                     : $"{contact.Notes} | [Escalado a humano]: {motivo}";
                 await _db.SaveChangesAsync(ct);
-                return ("Bot pausado en esta conversación. Un agente humano del negocio tomará el chat.", true, false);
+                return ("Bot pausado en esta conversación. Un agente humano del negocio tomará el chat.", true, false, null);
             }
 
             default:
-                return ($"Herramienta desconocida: {fnName}", false, false);
+                return ($"Herramienta desconocida: {fnName}", false, false, null);
         }
     }
 }

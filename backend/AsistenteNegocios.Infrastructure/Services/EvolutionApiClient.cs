@@ -119,6 +119,58 @@ public class EvolutionApiClient
         }
     }
 
+    public async Task<bool> SendImageAsync(string instanceName, string remoteJid, string mediaUrl, string caption = "", CancellationToken ct = default)
+    {
+        if (!IsConfigured || string.IsNullOrWhiteSpace(instanceName) || string.IsNullOrWhiteSpace(remoteJid) || string.IsNullOrWhiteSpace(mediaUrl))
+            return false;
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, $"/message/sendMedia/{Uri.EscapeDataString(instanceName)}");
+            req.Content = JsonContent.Create(new
+            {
+                number = remoteJid,
+                mediatype = "image",
+                media = mediaUrl,
+                caption
+            });
+            using var resp = await _http.SendAsync(req, ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error enviando imagen WhatsApp vía Evolution ({Instance})", instanceName);
+            return false;
+        }
+    }
+
+    /// <summary>Descarga el base64 de un audio o imagen desde Evolution API si el webhook no lo incluyó en línea.</summary>
+    public async Task<(string Base64, string MimeType)?> GetMediaBase64Async(string instanceName, string messageId, string defaultMime = "audio/ogg", CancellationToken ct = default)
+    {
+        if (!IsConfigured || string.IsNullOrWhiteSpace(instanceName) || string.IsNullOrWhiteSpace(messageId))
+            return null;
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, $"/chat/getBase64FromMediaMessage/{Uri.EscapeDataString(instanceName)}");
+            req.Content = JsonContent.Create(new
+            {
+                message = new { key = new { id = messageId } },
+                convertToMp4 = false
+            });
+            using var resp = await _http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var b64 = doc.RootElement.TryGetProperty("base64", out var b) ? b.GetString() ?? "" : "";
+            var mime = doc.RootElement.TryGetProperty("mimetype", out var m) ? (m.GetString() ?? defaultMime).Split(';')[0].Trim() : defaultMime;
+            if (string.IsNullOrWhiteSpace(b64)) return null;
+            return (b64, string.IsNullOrWhiteSpace(mime) ? defaultMime : mime);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error descargando media base64 desde Evolution ({Instance}, {MsgId})", instanceName, messageId);
+            return null;
+        }
+    }
+
     private static string? ExtractBase64Qr(string json)
     {
         try
