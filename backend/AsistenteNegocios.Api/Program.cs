@@ -94,13 +94,25 @@ builder.Services.AddSwaggerGen(c =>
     });
 });
 
+var allowedCorsOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
 builder.Services.AddCors(opt =>
 {
-    opt.AddDefaultPolicy(p => p
-        .AllowAnyHeader()
-        .AllowAnyMethod()
-        .SetIsOriginAllowed(_ => true)
-        .AllowCredentials());
+    opt.AddDefaultPolicy(p =>
+    {
+        p.AllowAnyHeader().AllowAnyMethod().AllowCredentials();
+        if (builder.Environment.IsDevelopment())
+        {
+            p.SetIsOriginAllowed(_ => true);
+        }
+        else
+        {
+            p.SetIsOriginAllowed(origin =>
+                allowedCorsOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase) ||
+                (Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
+                 (uri.Host.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase) ||
+                  uri.Host.Equals("queseracampoverde.duckdns.org", StringComparison.OrdinalIgnoreCase))));
+        }
+    });
 });
 
 var app = builder.Build();
